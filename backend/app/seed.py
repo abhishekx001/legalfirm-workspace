@@ -8,10 +8,12 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import SessionLocal
 from app.models import (
+    AIRequest,
     ApprovalHistory,
     AuditLog,
     Branch,
     Case,
+    CaseContextItem,
     CaseMembership,
     Client,
     CollabState,
@@ -41,6 +43,8 @@ DEFAULT_TEST_PASSWORD = "vaidh-test-password"
 
 def reset_and_seed(db: Session) -> dict:
     """Clear database & encrypted storage, then load firms, cases, users, and starting documents."""
+    db.query(AIRequest).delete()
+    db.query(CaseContextItem).delete()
     db.query(ApprovalHistory).delete()
     db.query(MergeConflict).delete()
     db.query(MergeRequest).delete()
@@ -175,6 +179,26 @@ def reset_and_seed(db: Session) -> dict:
             branch.head_version_id = ver.id
 
         imported_docs += 1
+
+    # Seed case-specific AI context instructions (strictly isolated per case)
+    db.add(
+        CaseContextItem(
+            case_id="A-ACQ-001",
+            source_name="03_bilingual_client_note.docx",
+            content="Preserve the confidentiality clause and keep the liability amount accurate.",
+            allow_ai_send=True,
+            created_by="A-PARTNER",
+        )
+    )
+    db.add(
+        CaseContextItem(
+            case_id="B-MATTER-001",
+            source_name="09_malabar_supplier_agreement.docx",
+            content="Internal price-review ceiling: INR 2,10,000 per batch (Malabar private).",
+            allow_ai_send=False,
+            created_by="B-MEMBER",
+        )
+    )
 
     db.commit()
     return {

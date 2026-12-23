@@ -1,3 +1,4 @@
+from app.models.ai import AIRequest, CaseContextItem
 from app.models.editor import (
     ApprovalHistory,
     Branch,
@@ -21,10 +22,12 @@ from app.models.workspace import (
 )
 
 __all__ = [
+    "AIRequest",
     "ApprovalHistory",
     "AuditLog",
     "Branch",
     "Case",
+    "CaseContextItem",
     "CaseMembership",
     "Client",
     "CollabState",

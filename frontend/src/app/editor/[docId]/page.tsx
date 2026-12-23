@@ -100,6 +100,30 @@ interface MergeRequestSummary {
   created_at: string;
 }
 
+interface CaseContextItem {
+  id: string;
+  source_name: string;
+  content: string;
+  allow_ai_send: boolean;
+}
+
+interface AIRequestItem {
+  id: string;
+  branch_id: string;
+  input_version_id: string;
+  paragraph_id: string;
+  selected_text: string;
+  instruction: string;
+  attempt_number: number;
+  attempt_token: string;
+  status: string;
+  progress: number;
+  proposed_text: string | null;
+  source_refs: string[];
+  error_message: string | null;
+  feedback: string | null;
+}
+
 function DocumentEditorInner() {
   const params = useParams<{ docId: string }>();
   const docId = params.docId;
@@ -110,7 +134,7 @@ function DocumentEditorInner() {
   const [caseOverview, setCaseOverview] = useState<CaseOverview | null>(null);
   const [findings, setFindings] = useState<ReviewFindingItem[]>([]);
 
-  const [rightTab, setRightTab] = useState<"source" | "comments" | "review" | "merge">("source");
+  const [rightTab, setRightTab] = useState<"source" | "comments" | "review" | "merge" | "ai">("source");
   const [selectedBranchId, setSelectedBranchId] = useState<string | null>(null);
   const [newBranchName, setNewBranchName] = useState("");
   const [mergeList, setMergeList] = useState<MergeRequestSummary[]>([]);
@@ -121,6 +145,16 @@ function DocumentEditorInner() {
   const [conflictReasons, setConflictReasons] = useState<Record<string, string>>({});
   const [reviewNote, setReviewNote] = useState("");
   const [mergeMsg, setMergeMsg] = useState<string | null>(null);
+
+  const [aiRequests, setAiRequests] = useState<AIRequestItem[]>([]);
+  const [aiContext, setAiContext] = useState<CaseContextItem[]>([]);
+  const [aiInstruction, setAiInstruction] = useState("Make this clause clearer without changing amounts.");
+  const [aiMode, setAiMode] = useState<"normal" | "delayed" | "fail">("normal");
+  const [aiFeedback, setAiFeedback] = useState<Record<string, string>>({});
+  const [newCtxSource, setNewCtxSource] = useState("");
+  const [newCtxContent, setNewCtxContent] = useState("");
+  const [aiMsg, setAiMsg] = useState<string | null>(null);
+  const [aiSubTab, setAiSubTab] = useState<"rewrite" | "context">("rewrite");
   const [sourceDocId, setSourceDocId] = useState<string>("SRC-TERMS-v1");
   const [sourcePreview, setSourcePreview] = useState<{ blobUrl: string | null; text: string | null } | null>(null);
 
@@ -148,14 +182,18 @@ function DocumentEditorInner() {
       setEditorState(ed);
       setSelectedBranchId(ed.active_branch.id);
 
-      const [ov, rev, mrs] = await Promise.all([
+      const [ov, rev, mrs, aiReqs, aiCtx] = await Promise.all([
         apiFetch<CaseOverview>(`/api/cases/${ed.document.case_id}`, authToken),
         apiFetch<{ findings: ReviewFindingItem[] }>(`/api/cases/${ed.document.case_id}/review-table`, authToken),
         apiFetch<{ merge_requests: MergeRequestSummary[] }>(`/api/documents/${docId}/merge-requests`, authToken),
+        apiFetch<{ requests: AIRequestItem[] }>(`/api/documents/${docId}/ai-requests`, authToken),
+        apiFetch<{ items: CaseContextItem[] }>(`/api/cases/${ed.document.case_id}/ai-context`, authToken),
       ]);
       setCaseOverview(ov);
       setFindings(rev.findings);
       setMergeList(mrs.merge_requests);
+      setAiRequests(aiReqs.requests);
+      setAiContext(aiCtx.items);
 
       if (ed.branches.length >= 2) {
         setSrcBranchId((prev) => {
@@ -355,6 +393,86 @@ function DocumentEditorInner() {
     }
   }
 
+  async function handleAskAI(e: React.FormEvent) {
+    e.preventDefault();
+    if (!token || !editorState || !selectedParaId || !selectedParaText.trim()) return;
+    setError(null);
+    setAiMsg(null);
+    try {
+      await apiFetch(`/api/documents/${docId}/ai-requests`, token, {
+        method: "POST",
+        body: JSON.stringify({
+          branch_id: editorState.active_branch.id,
+          paragraph_id: selectedParaId,
+          selected_text: selectedParaText,
+          instruction: aiInstruction,
+          simulate_mode: aiMode,
+        }),
+      });
+      await loadAll(token, editorState.active_branch.id);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "AI request failed");
+    }
+  }
+
+  async function handleAIAction(
+    req: AIRequestItem,
+    action: "deliver" | "cancel" | "retry" | "accept" | "reject" | "undo"
+  ) {
+    if (!token || !editorState) return;
+    setError(null);
+    setAiMsg(null);
+    try {
+      const body =
+        action === "deliver"
+          ? JSON.stringify({ attempt_token: req.attempt_token })
+          : action === "accept" || action === "reject"
+          ? JSON.stringify({ feedback: aiFeedback[req.id] || "" })
+          : undefined;
+      const res = await apiFetch<{ delivered?: boolean; reason?: string }>(
+        `/api/ai-requests/${req.id}/${action}`,
+        token,
+        { method: "POST", body }
+      );
+      if (action === "deliver" && res.delivered === false && res.reason) {
+        setAiMsg(res.reason);
+      } else {
+        setAiMsg(`AI action '${action}' completed.`);
+      }
+      await loadAll(token, editorState.active_branch.id);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : `AI ${action} failed`);
+      await loadAll(token, editorState.active_branch.id);
+    }
+  }
+
+  async function handleAddContext(e: React.FormEvent) {
+    e.preventDefault();
+    if (!token || !editorState || !newCtxSource.trim() || !newCtxContent.trim()) return;
+    await apiFetch(`/api/cases/${editorState.document.case_id}/ai-context`, token, {
+      method: "POST",
+      body: JSON.stringify({ source_name: newCtxSource, content: newCtxContent, allow_ai_send: true }),
+    });
+    setNewCtxSource("");
+    setNewCtxContent("");
+    await loadAll(token, editorState.active_branch.id);
+  }
+
+  async function handleToggleContext(item: CaseContextItem) {
+    if (!token || !editorState) return;
+    await apiFetch(`/api/ai-context/${item.id}`, token, {
+      method: "PATCH",
+      body: JSON.stringify({ allow_ai_send: !item.allow_ai_send }),
+    });
+    await loadAll(token, editorState.active_branch.id);
+  }
+
+  async function handleDeleteContext(itemId: string) {
+    if (!token || !editorState) return;
+    await apiFetch(`/api/ai-context/${itemId}`, token, { method: "DELETE" });
+    await loadAll(token, editorState.active_branch.id);
+  }
+
   async function handleExportDocx() {
     if (!token || !editorState) return;
     try {
@@ -535,15 +653,16 @@ function DocumentEditorInner() {
           />
         </div>
 
-        {/* Right: Source / Comments / Review Table */}
+        {/* Right: Source / Comments / Review / Branches / AI */}
         <Card className="lg:col-span-5 flex flex-col overflow-hidden min-h-[620px]">
-          <div className="flex border-b border-slate-200 bg-slate-50">
+          <div className="p-2 border-b border-slate-200 bg-slate-100/80 flex items-center gap-1 overflow-x-auto">
             {(
               [
                 { id: "source", label: "Source" },
                 { id: "comments", label: `Comments (${editorState.comments.length})` },
-                { id: "review", label: "Review Table" },
-                { id: "merge", label: `Branches & Merge (${mergeList.length})` },
+                { id: "review", label: "Review" },
+                { id: "merge", label: `Branches (${mergeList.length})` },
+                { id: "ai", label: `AI (${aiRequests.length})` },
               ] as const
             ).map((t) => (
               <button
@@ -554,10 +673,10 @@ function DocumentEditorInner() {
                     loadAll(token, selectedBranchId);
                   }
                 }}
-                className={`flex-1 py-3 text-xs font-semibold border-b-2 transition ${
+                className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition ${
                   rightTab === t.id
-                    ? "border-[#1c1c1d] text-[#1c1c1d] bg-white"
-                    : "border-transparent text-slate-500 hover:text-slate-800"
+                    ? "bg-[#1c1c1d] text-white shadow-xs"
+                    : "text-slate-600 hover:bg-white hover:text-slate-900"
                 }`}
               >
                 {t.label}
@@ -606,6 +725,235 @@ function DocumentEditorInner() {
                     </div>
                   )}
                 </div>
+              </div>
+            )}
+
+            {rightTab === "ai" && (
+              <div className="space-y-4 text-xs">
+                <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setAiSubTab("rewrite")}
+                    className={`flex-1 py-1.5 rounded-md font-medium transition ${
+                      aiSubTab === "rewrite"
+                        ? "bg-white text-slate-900 shadow-xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    AI Rewrite ({aiRequests.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAiSubTab("context")}
+                    className={`flex-1 py-1.5 rounded-md font-medium transition ${
+                      aiSubTab === "context"
+                        ? "bg-white text-slate-900 shadow-xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    Case Context ({aiContext.length})
+                  </button>
+                </div>
+
+                {aiMsg && (
+                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900">
+                    {aiMsg}
+                  </div>
+                )}
+
+                {aiSubTab === "rewrite" && (
+                  <>
+                    {canEdit && (
+                      <form onSubmit={handleAskAI} className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
+                        <div className="font-semibold text-slate-800">Selected-Text AI Rewrite</div>
+                        <div className="text-[11px] text-slate-500 bg-white p-2 rounded border border-slate-200">
+                          {selectedParaId
+                            ? `"${selectedParaText.slice(0, 110)}${selectedParaText.length > 110 ? "..." : ""}"`
+                            : "Click inside any paragraph in the left editor first."}
+                        </div>
+                        <Input
+                          type="text"
+                          value={aiInstruction}
+                          onChange={(e) => setAiInstruction(e.target.value)}
+                          className="w-full text-xs"
+                        />
+                        <div className="flex gap-2">
+                          <select
+                            value={aiMode}
+                            onChange={(e) => setAiMode(e.target.value as "normal" | "delayed" | "fail")}
+                            className="px-2 py-1.5 border border-slate-300 rounded-lg bg-white text-xs"
+                          >
+                            <option value="normal">Normal Demo Reply</option>
+                            <option value="delayed">Simulate Delayed Reply</option>
+                            <option value="fail">Simulate Failure</option>
+                          </select>
+                          <Button
+                            type="submit"
+                            variant="primary"
+                            disabled={!selectedParaId || !selectedParaText.trim()}
+                            className="flex-1"
+                          >
+                            Ask AI Rewrite
+                          </Button>
+                        </div>
+                      </form>
+                    )}
+
+                    <div className="space-y-2.5">
+                      {aiRequests.map((req) => (
+                        <div key={req.id} className="p-3.5 rounded-lg border border-slate-200 bg-white space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-800">
+                              Attempt #{req.attempt_number} • {req.progress}%
+                            </span>
+                            <Badge
+                              tone={
+                                req.status === "completed"
+                                  ? "green"
+                                  : req.status === "waiting_for_review"
+                                  ? "blue"
+                                  : req.status === "failed" || req.status === "stale"
+                                  ? "red"
+                                  : "amber"
+                              }
+                            >
+                              {req.status}
+                            </Badge>
+                          </div>
+
+                          <div className="text-[11px] text-slate-500">
+                            Sources: {req.source_refs.join(", ")}
+                          </div>
+
+                          <div className="p-2 rounded bg-slate-50 border border-slate-200 text-[11px]">
+                            <strong>Old:</strong> {req.selected_text}
+                          </div>
+                          {req.proposed_text && (
+                            <div className="p-2 rounded bg-emerald-50/70 border border-emerald-200 text-[11px]">
+                              <strong>Proposed:</strong> {req.proposed_text}
+                            </div>
+                          )}
+                          {req.error_message && (
+                            <div className="p-2 rounded bg-red-50 border border-red-200 text-[11px] text-red-700">
+                              {req.error_message}
+                            </div>
+                          )}
+
+                          {canEdit && (
+                            <div className="space-y-1.5 pt-1">
+                              {req.status === "waiting_for_review" && (
+                                <Input
+                                  type="text"
+                                  placeholder="Optional feedback..."
+                                  value={aiFeedback[req.id] ?? ""}
+                                  onChange={(e) =>
+                                    setAiFeedback((prev) => ({ ...prev, [req.id]: e.target.value }))
+                                  }
+                                  className="w-full text-xs"
+                                />
+                              )}
+                              <div className="flex flex-wrap gap-1.5">
+                                {req.status === "running" && (
+                                  <>
+                                    <Button variant="primary" onClick={() => handleAIAction(req, "deliver")}>
+                                      Deliver Reply
+                                    </Button>
+                                    <Button variant="secondary" onClick={() => handleAIAction(req, "cancel")}>
+                                      Cancel
+                                    </Button>
+                                  </>
+                                )}
+                                {(req.status === "failed" || req.status === "cancelled" || req.status === "running") && (
+                                  <Button variant="secondary" onClick={() => handleAIAction(req, "retry")}>
+                                    Retry
+                                  </Button>
+                                )}
+                                {req.status === "waiting_for_review" && (
+                                  <>
+                                    <Button variant="primary" onClick={() => handleAIAction(req, "accept")}>
+                                      Accept
+                                    </Button>
+                                    <Button variant="danger" onClick={() => handleAIAction(req, "reject")}>
+                                      Reject
+                                    </Button>
+                                  </>
+                                )}
+                                {req.status === "completed" && (
+                                  <Button variant="secondary" onClick={() => handleAIAction(req, "undo")}>
+                                    Undo AI Change
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                      {aiRequests.length === 0 && (
+                        <p className="text-center text-slate-400 py-6">
+                          No AI rewrite requests yet. Click a paragraph and ask AI above.
+                        </p>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {aiSubTab === "context" && (
+                  <div className="space-y-3">
+                    <p className="text-[11px] text-slate-500">
+                      Case-specific instructions sent to the AI service. Toggling or deleting context invalidates pending proposals.
+                    </p>
+                    {aiContext.map((ctx) => (
+                      <div key={ctx.id} className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-slate-900">{ctx.source_name}</span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleContext(ctx)}
+                              className={`px-2 py-0.5 text-[10px] rounded-full border font-medium ${
+                                ctx.allow_ai_send
+                                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                  : "bg-red-50 text-red-700 border-red-200"
+                              }`}
+                            >
+                              {ctx.allow_ai_send ? "AI Allowed" : "AI Blocked"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteContext(ctx.id)}
+                              className="text-[11px] text-red-600 hover:underline"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-slate-600">{ctx.content}</p>
+                      </div>
+                    ))}
+                    {canEdit && (
+                      <form onSubmit={handleAddContext} className="p-3 rounded-lg border border-slate-200 bg-white space-y-2">
+                        <div className="font-semibold text-slate-800">Add Case Context</div>
+                        <Input
+                          type="text"
+                          placeholder="Source (e.g. Client call 22 June)"
+                          value={newCtxSource}
+                          onChange={(e) => setNewCtxSource(e.target.value)}
+                          className="w-full text-xs"
+                        />
+                        <div className="flex gap-1.5">
+                          <Input
+                            type="text"
+                            placeholder="Case instruction..."
+                            value={newCtxContent}
+                            onChange={(e) => setNewCtxContent(e.target.value)}
+                            className="flex-1 text-xs"
+                          />
+                          <Button type="submit" variant="primary">Add</Button>
+                        </div>
+                      </form>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -684,6 +1032,235 @@ function DocumentEditorInner() {
               </div>
             )}
 
+            {rightTab === "ai" && (
+              <div className="space-y-4 text-xs">
+                <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setAiSubTab("rewrite")}
+                    className={`flex-1 py-1.5 rounded-md font-medium transition ${
+                      aiSubTab === "rewrite"
+                        ? "bg-white text-slate-900 shadow-xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    AI Rewrite ({aiRequests.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAiSubTab("context")}
+                    className={`flex-1 py-1.5 rounded-md font-medium transition ${
+                      aiSubTab === "context"
+                        ? "bg-white text-slate-900 shadow-xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    Case Context ({aiContext.length})
+                  </button>
+                </div>
+
+                {aiMsg && (
+                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900">
+                    {aiMsg}
+                  </div>
+                )}
+
+                {aiSubTab === "rewrite" && (
+                  <>
+                    {canEdit && (
+                      <form onSubmit={handleAskAI} className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
+                        <div className="font-semibold text-slate-800">Selected-Text AI Rewrite</div>
+                        <div className="text-[11px] text-slate-500 bg-white p-2 rounded border border-slate-200">
+                          {selectedParaId
+                            ? `"${selectedParaText.slice(0, 110)}${selectedParaText.length > 110 ? "..." : ""}"`
+                            : "Click inside any paragraph in the left editor first."}
+                        </div>
+                        <Input
+                          type="text"
+                          value={aiInstruction}
+                          onChange={(e) => setAiInstruction(e.target.value)}
+                          className="w-full text-xs"
+                        />
+                        <div className="flex gap-2">
+                          <select
+                            value={aiMode}
+                            onChange={(e) => setAiMode(e.target.value as "normal" | "delayed" | "fail")}
+                            className="px-2 py-1.5 border border-slate-300 rounded-lg bg-white text-xs"
+                          >
+                            <option value="normal">Normal Demo Reply</option>
+                            <option value="delayed">Simulate Delayed Reply</option>
+                            <option value="fail">Simulate Failure</option>
+                          </select>
+                          <Button
+                            type="submit"
+                            variant="primary"
+                            disabled={!selectedParaId || !selectedParaText.trim()}
+                            className="flex-1"
+                          >
+                            Ask AI Rewrite
+                          </Button>
+                        </div>
+                      </form>
+                    )}
+
+                    <div className="space-y-2.5">
+                      {aiRequests.map((req) => (
+                        <div key={req.id} className="p-3.5 rounded-lg border border-slate-200 bg-white space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-800">
+                              Attempt #{req.attempt_number} • {req.progress}%
+                            </span>
+                            <Badge
+                              tone={
+                                req.status === "completed"
+                                  ? "green"
+                                  : req.status === "waiting_for_review"
+                                  ? "blue"
+                                  : req.status === "failed" || req.status === "stale"
+                                  ? "red"
+                                  : "amber"
+                              }
+                            >
+                              {req.status}
+                            </Badge>
+                          </div>
+
+                          <div className="text-[11px] text-slate-500">
+                            Sources: {req.source_refs.join(", ")}
+                          </div>
+
+                          <div className="p-2 rounded bg-slate-50 border border-slate-200 text-[11px]">
+                            <strong>Old:</strong> {req.selected_text}
+                          </div>
+                          {req.proposed_text && (
+                            <div className="p-2 rounded bg-emerald-50/70 border border-emerald-200 text-[11px]">
+                              <strong>Proposed:</strong> {req.proposed_text}
+                            </div>
+                          )}
+                          {req.error_message && (
+                            <div className="p-2 rounded bg-red-50 border border-red-200 text-[11px] text-red-700">
+                              {req.error_message}
+                            </div>
+                          )}
+
+                          {canEdit && (
+                            <div className="space-y-1.5 pt-1">
+                              {req.status === "waiting_for_review" && (
+                                <Input
+                                  type="text"
+                                  placeholder="Optional feedback..."
+                                  value={aiFeedback[req.id] ?? ""}
+                                  onChange={(e) =>
+                                    setAiFeedback((prev) => ({ ...prev, [req.id]: e.target.value }))
+                                  }
+                                  className="w-full text-xs"
+                                />
+                              )}
+                              <div className="flex flex-wrap gap-1.5">
+                                {req.status === "running" && (
+                                  <>
+                                    <Button variant="primary" onClick={() => handleAIAction(req, "deliver")}>
+                                      Deliver Reply
+                                    </Button>
+                                    <Button variant="secondary" onClick={() => handleAIAction(req, "cancel")}>
+                                      Cancel
+                                    </Button>
+                                  </>
+                                )}
+                                {(req.status === "failed" || req.status === "cancelled" || req.status === "running") && (
+                                  <Button variant="secondary" onClick={() => handleAIAction(req, "retry")}>
+                                    Retry
+                                  </Button>
+                                )}
+                                {req.status === "waiting_for_review" && (
+                                  <>
+                                    <Button variant="primary" onClick={() => handleAIAction(req, "accept")}>
+                                      Accept
+                                    </Button>
+                                    <Button variant="danger" onClick={() => handleAIAction(req, "reject")}>
+                                      Reject
+                                    </Button>
+                                  </>
+                                )}
+                                {req.status === "completed" && (
+                                  <Button variant="secondary" onClick={() => handleAIAction(req, "undo")}>
+                                    Undo AI Change
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                      {aiRequests.length === 0 && (
+                        <p className="text-center text-slate-400 py-6">
+                          No AI rewrite requests yet. Click a paragraph and ask AI above.
+                        </p>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {aiSubTab === "context" && (
+                  <div className="space-y-3">
+                    <p className="text-[11px] text-slate-500">
+                      Case-specific instructions sent to the AI service. Toggling or deleting context invalidates pending proposals.
+                    </p>
+                    {aiContext.map((ctx) => (
+                      <div key={ctx.id} className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-slate-900">{ctx.source_name}</span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleContext(ctx)}
+                              className={`px-2 py-0.5 text-[10px] rounded-full border font-medium ${
+                                ctx.allow_ai_send
+                                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                  : "bg-red-50 text-red-700 border-red-200"
+                              }`}
+                            >
+                              {ctx.allow_ai_send ? "AI Allowed" : "AI Blocked"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteContext(ctx.id)}
+                              className="text-[11px] text-red-600 hover:underline"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-slate-600">{ctx.content}</p>
+                      </div>
+                    ))}
+                    {canEdit && (
+                      <form onSubmit={handleAddContext} className="p-3 rounded-lg border border-slate-200 bg-white space-y-2">
+                        <div className="font-semibold text-slate-800">Add Case Context</div>
+                        <Input
+                          type="text"
+                          placeholder="Source (e.g. Client call 22 June)"
+                          value={newCtxSource}
+                          onChange={(e) => setNewCtxSource(e.target.value)}
+                          className="w-full text-xs"
+                        />
+                        <div className="flex gap-1.5">
+                          <Input
+                            type="text"
+                            placeholder="Case instruction..."
+                            value={newCtxContent}
+                            onChange={(e) => setNewCtxContent(e.target.value)}
+                            className="flex-1 text-xs"
+                          />
+                          <Button type="submit" variant="primary">Add</Button>
+                        </div>
+                      </form>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
             {rightTab === "review" && (
               <div className="space-y-3">
                 <p className="text-xs text-slate-500">
@@ -746,6 +1323,235 @@ function DocumentEditorInner() {
                     )}
                   </div>
                 ))}
+              </div>
+            )}
+
+            {rightTab === "ai" && (
+              <div className="space-y-4 text-xs">
+                <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setAiSubTab("rewrite")}
+                    className={`flex-1 py-1.5 rounded-md font-medium transition ${
+                      aiSubTab === "rewrite"
+                        ? "bg-white text-slate-900 shadow-xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    AI Rewrite ({aiRequests.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAiSubTab("context")}
+                    className={`flex-1 py-1.5 rounded-md font-medium transition ${
+                      aiSubTab === "context"
+                        ? "bg-white text-slate-900 shadow-xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    Case Context ({aiContext.length})
+                  </button>
+                </div>
+
+                {aiMsg && (
+                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900">
+                    {aiMsg}
+                  </div>
+                )}
+
+                {aiSubTab === "rewrite" && (
+                  <>
+                    {canEdit && (
+                      <form onSubmit={handleAskAI} className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
+                        <div className="font-semibold text-slate-800">Selected-Text AI Rewrite</div>
+                        <div className="text-[11px] text-slate-500 bg-white p-2 rounded border border-slate-200">
+                          {selectedParaId
+                            ? `"${selectedParaText.slice(0, 110)}${selectedParaText.length > 110 ? "..." : ""}"`
+                            : "Click inside any paragraph in the left editor first."}
+                        </div>
+                        <Input
+                          type="text"
+                          value={aiInstruction}
+                          onChange={(e) => setAiInstruction(e.target.value)}
+                          className="w-full text-xs"
+                        />
+                        <div className="flex gap-2">
+                          <select
+                            value={aiMode}
+                            onChange={(e) => setAiMode(e.target.value as "normal" | "delayed" | "fail")}
+                            className="px-2 py-1.5 border border-slate-300 rounded-lg bg-white text-xs"
+                          >
+                            <option value="normal">Normal Demo Reply</option>
+                            <option value="delayed">Simulate Delayed Reply</option>
+                            <option value="fail">Simulate Failure</option>
+                          </select>
+                          <Button
+                            type="submit"
+                            variant="primary"
+                            disabled={!selectedParaId || !selectedParaText.trim()}
+                            className="flex-1"
+                          >
+                            Ask AI Rewrite
+                          </Button>
+                        </div>
+                      </form>
+                    )}
+
+                    <div className="space-y-2.5">
+                      {aiRequests.map((req) => (
+                        <div key={req.id} className="p-3.5 rounded-lg border border-slate-200 bg-white space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-800">
+                              Attempt #{req.attempt_number} • {req.progress}%
+                            </span>
+                            <Badge
+                              tone={
+                                req.status === "completed"
+                                  ? "green"
+                                  : req.status === "waiting_for_review"
+                                  ? "blue"
+                                  : req.status === "failed" || req.status === "stale"
+                                  ? "red"
+                                  : "amber"
+                              }
+                            >
+                              {req.status}
+                            </Badge>
+                          </div>
+
+                          <div className="text-[11px] text-slate-500">
+                            Sources: {req.source_refs.join(", ")}
+                          </div>
+
+                          <div className="p-2 rounded bg-slate-50 border border-slate-200 text-[11px]">
+                            <strong>Old:</strong> {req.selected_text}
+                          </div>
+                          {req.proposed_text && (
+                            <div className="p-2 rounded bg-emerald-50/70 border border-emerald-200 text-[11px]">
+                              <strong>Proposed:</strong> {req.proposed_text}
+                            </div>
+                          )}
+                          {req.error_message && (
+                            <div className="p-2 rounded bg-red-50 border border-red-200 text-[11px] text-red-700">
+                              {req.error_message}
+                            </div>
+                          )}
+
+                          {canEdit && (
+                            <div className="space-y-1.5 pt-1">
+                              {req.status === "waiting_for_review" && (
+                                <Input
+                                  type="text"
+                                  placeholder="Optional feedback..."
+                                  value={aiFeedback[req.id] ?? ""}
+                                  onChange={(e) =>
+                                    setAiFeedback((prev) => ({ ...prev, [req.id]: e.target.value }))
+                                  }
+                                  className="w-full text-xs"
+                                />
+                              )}
+                              <div className="flex flex-wrap gap-1.5">
+                                {req.status === "running" && (
+                                  <>
+                                    <Button variant="primary" onClick={() => handleAIAction(req, "deliver")}>
+                                      Deliver Reply
+                                    </Button>
+                                    <Button variant="secondary" onClick={() => handleAIAction(req, "cancel")}>
+                                      Cancel
+                                    </Button>
+                                  </>
+                                )}
+                                {(req.status === "failed" || req.status === "cancelled" || req.status === "running") && (
+                                  <Button variant="secondary" onClick={() => handleAIAction(req, "retry")}>
+                                    Retry
+                                  </Button>
+                                )}
+                                {req.status === "waiting_for_review" && (
+                                  <>
+                                    <Button variant="primary" onClick={() => handleAIAction(req, "accept")}>
+                                      Accept
+                                    </Button>
+                                    <Button variant="danger" onClick={() => handleAIAction(req, "reject")}>
+                                      Reject
+                                    </Button>
+                                  </>
+                                )}
+                                {req.status === "completed" && (
+                                  <Button variant="secondary" onClick={() => handleAIAction(req, "undo")}>
+                                    Undo AI Change
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                      {aiRequests.length === 0 && (
+                        <p className="text-center text-slate-400 py-6">
+                          No AI rewrite requests yet. Click a paragraph and ask AI above.
+                        </p>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {aiSubTab === "context" && (
+                  <div className="space-y-3">
+                    <p className="text-[11px] text-slate-500">
+                      Case-specific instructions sent to the AI service. Toggling or deleting context invalidates pending proposals.
+                    </p>
+                    {aiContext.map((ctx) => (
+                      <div key={ctx.id} className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-slate-900">{ctx.source_name}</span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleContext(ctx)}
+                              className={`px-2 py-0.5 text-[10px] rounded-full border font-medium ${
+                                ctx.allow_ai_send
+                                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                  : "bg-red-50 text-red-700 border-red-200"
+                              }`}
+                            >
+                              {ctx.allow_ai_send ? "AI Allowed" : "AI Blocked"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteContext(ctx.id)}
+                              className="text-[11px] text-red-600 hover:underline"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-slate-600">{ctx.content}</p>
+                      </div>
+                    ))}
+                    {canEdit && (
+                      <form onSubmit={handleAddContext} className="p-3 rounded-lg border border-slate-200 bg-white space-y-2">
+                        <div className="font-semibold text-slate-800">Add Case Context</div>
+                        <Input
+                          type="text"
+                          placeholder="Source (e.g. Client call 22 June)"
+                          value={newCtxSource}
+                          onChange={(e) => setNewCtxSource(e.target.value)}
+                          className="w-full text-xs"
+                        />
+                        <div className="flex gap-1.5">
+                          <Input
+                            type="text"
+                            placeholder="Case instruction..."
+                            value={newCtxContent}
+                            onChange={(e) => setNewCtxContent(e.target.value)}
+                            className="flex-1 text-xs"
+                          />
+                          <Button type="submit" variant="primary">Add</Button>
+                        </div>
+                      </form>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -952,6 +1758,235 @@ function DocumentEditorInner() {
                           </div>
                         ))}
                       </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {rightTab === "ai" && (
+              <div className="space-y-4 text-xs">
+                <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 border border-slate-200">
+                  <button
+                    type="button"
+                    onClick={() => setAiSubTab("rewrite")}
+                    className={`flex-1 py-1.5 rounded-md font-medium transition ${
+                      aiSubTab === "rewrite"
+                        ? "bg-white text-slate-900 shadow-xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    AI Rewrite ({aiRequests.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAiSubTab("context")}
+                    className={`flex-1 py-1.5 rounded-md font-medium transition ${
+                      aiSubTab === "context"
+                        ? "bg-white text-slate-900 shadow-xs"
+                        : "text-slate-600 hover:text-slate-900"
+                    }`}
+                  >
+                    Case Context ({aiContext.length})
+                  </button>
+                </div>
+
+                {aiMsg && (
+                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900">
+                    {aiMsg}
+                  </div>
+                )}
+
+                {aiSubTab === "rewrite" && (
+                  <>
+                    {canEdit && (
+                      <form onSubmit={handleAskAI} className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
+                        <div className="font-semibold text-slate-800">Selected-Text AI Rewrite</div>
+                        <div className="text-[11px] text-slate-500 bg-white p-2 rounded border border-slate-200">
+                          {selectedParaId
+                            ? `"${selectedParaText.slice(0, 110)}${selectedParaText.length > 110 ? "..." : ""}"`
+                            : "Click inside any paragraph in the left editor first."}
+                        </div>
+                        <Input
+                          type="text"
+                          value={aiInstruction}
+                          onChange={(e) => setAiInstruction(e.target.value)}
+                          className="w-full text-xs"
+                        />
+                        <div className="flex gap-2">
+                          <select
+                            value={aiMode}
+                            onChange={(e) => setAiMode(e.target.value as "normal" | "delayed" | "fail")}
+                            className="px-2 py-1.5 border border-slate-300 rounded-lg bg-white text-xs"
+                          >
+                            <option value="normal">Normal Demo Reply</option>
+                            <option value="delayed">Simulate Delayed Reply</option>
+                            <option value="fail">Simulate Failure</option>
+                          </select>
+                          <Button
+                            type="submit"
+                            variant="primary"
+                            disabled={!selectedParaId || !selectedParaText.trim()}
+                            className="flex-1"
+                          >
+                            Ask AI Rewrite
+                          </Button>
+                        </div>
+                      </form>
+                    )}
+
+                    <div className="space-y-2.5">
+                      {aiRequests.map((req) => (
+                        <div key={req.id} className="p-3.5 rounded-lg border border-slate-200 bg-white space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-800">
+                              Attempt #{req.attempt_number} • {req.progress}%
+                            </span>
+                            <Badge
+                              tone={
+                                req.status === "completed"
+                                  ? "green"
+                                  : req.status === "waiting_for_review"
+                                  ? "blue"
+                                  : req.status === "failed" || req.status === "stale"
+                                  ? "red"
+                                  : "amber"
+                              }
+                            >
+                              {req.status}
+                            </Badge>
+                          </div>
+
+                          <div className="text-[11px] text-slate-500">
+                            Sources: {req.source_refs.join(", ")}
+                          </div>
+
+                          <div className="p-2 rounded bg-slate-50 border border-slate-200 text-[11px]">
+                            <strong>Old:</strong> {req.selected_text}
+                          </div>
+                          {req.proposed_text && (
+                            <div className="p-2 rounded bg-emerald-50/70 border border-emerald-200 text-[11px]">
+                              <strong>Proposed:</strong> {req.proposed_text}
+                            </div>
+                          )}
+                          {req.error_message && (
+                            <div className="p-2 rounded bg-red-50 border border-red-200 text-[11px] text-red-700">
+                              {req.error_message}
+                            </div>
+                          )}
+
+                          {canEdit && (
+                            <div className="space-y-1.5 pt-1">
+                              {req.status === "waiting_for_review" && (
+                                <Input
+                                  type="text"
+                                  placeholder="Optional feedback..."
+                                  value={aiFeedback[req.id] ?? ""}
+                                  onChange={(e) =>
+                                    setAiFeedback((prev) => ({ ...prev, [req.id]: e.target.value }))
+                                  }
+                                  className="w-full text-xs"
+                                />
+                              )}
+                              <div className="flex flex-wrap gap-1.5">
+                                {req.status === "running" && (
+                                  <>
+                                    <Button variant="primary" onClick={() => handleAIAction(req, "deliver")}>
+                                      Deliver Reply
+                                    </Button>
+                                    <Button variant="secondary" onClick={() => handleAIAction(req, "cancel")}>
+                                      Cancel
+                                    </Button>
+                                  </>
+                                )}
+                                {(req.status === "failed" || req.status === "cancelled" || req.status === "running") && (
+                                  <Button variant="secondary" onClick={() => handleAIAction(req, "retry")}>
+                                    Retry
+                                  </Button>
+                                )}
+                                {req.status === "waiting_for_review" && (
+                                  <>
+                                    <Button variant="primary" onClick={() => handleAIAction(req, "accept")}>
+                                      Accept
+                                    </Button>
+                                    <Button variant="danger" onClick={() => handleAIAction(req, "reject")}>
+                                      Reject
+                                    </Button>
+                                  </>
+                                )}
+                                {req.status === "completed" && (
+                                  <Button variant="secondary" onClick={() => handleAIAction(req, "undo")}>
+                                    Undo AI Change
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                      {aiRequests.length === 0 && (
+                        <p className="text-center text-slate-400 py-6">
+                          No AI rewrite requests yet. Click a paragraph and ask AI above.
+                        </p>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {aiSubTab === "context" && (
+                  <div className="space-y-3">
+                    <p className="text-[11px] text-slate-500">
+                      Case-specific instructions sent to the AI service. Toggling or deleting context invalidates pending proposals.
+                    </p>
+                    {aiContext.map((ctx) => (
+                      <div key={ctx.id} className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-slate-900">{ctx.source_name}</span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleContext(ctx)}
+                              className={`px-2 py-0.5 text-[10px] rounded-full border font-medium ${
+                                ctx.allow_ai_send
+                                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                  : "bg-red-50 text-red-700 border-red-200"
+                              }`}
+                            >
+                              {ctx.allow_ai_send ? "AI Allowed" : "AI Blocked"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteContext(ctx.id)}
+                              className="text-[11px] text-red-600 hover:underline"
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-slate-600">{ctx.content}</p>
+                      </div>
+                    ))}
+                    {canEdit && (
+                      <form onSubmit={handleAddContext} className="p-3 rounded-lg border border-slate-200 bg-white space-y-2">
+                        <div className="font-semibold text-slate-800">Add Case Context</div>
+                        <Input
+                          type="text"
+                          placeholder="Source (e.g. Client call 22 June)"
+                          value={newCtxSource}
+                          onChange={(e) => setNewCtxSource(e.target.value)}
+                          className="w-full text-xs"
+                        />
+                        <div className="flex gap-1.5">
+                          <Input
+                            type="text"
+                            placeholder="Case instruction..."
+                            value={newCtxContent}
+                            onChange={(e) => setNewCtxContent(e.target.value)}
+                            className="flex-1 text-xs"
+                          />
+                          <Button type="submit" variant="primary">Add</Button>
+                        </div>
+                      </form>
                     )}
                   </div>
                 )}

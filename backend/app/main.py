@@ -2,7 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
-from app.routes import auth, cases, collab, documents, editor, merges
+from app.routes import ai, auth, cases, collab, documents, editor, merges
 
 app = FastAPI(
     title="Vaidh Legal Workspace API",
@@ -24,6 +24,7 @@ app.include_router(documents.router)
 app.include_router(editor.router)
 app.include_router(collab.router)
 app.include_router(merges.router)
+app.include_router(ai.router)
 
 
 @app.get("/health")
