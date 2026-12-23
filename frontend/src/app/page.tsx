@@ -75,6 +75,14 @@ export default function WorkspacePage() {
   }, []);
 
   useEffect(() => {
+    if (user) {
+      document.title = `${user.name} (${user.email}) — Vaidh`;
+    } else {
+      document.title = "Vaidh Legal Workspace";
+    }
+  }, [user]);
+
+  useEffect(() => {
     const saved = window.sessionStorage.getItem("vaidh_token");
     const savedUser = window.sessionStorage.getItem("vaidh_user");
     if (saved && savedUser) {
@@ -328,20 +336,20 @@ export default function WorkspacePage() {
     return (
       <main className="min-h-screen bg-slate-100/80 flex items-center justify-center p-6">
         <div className="w-full max-w-4xl grid grid-cols-1 md:grid-cols-2 bg-white rounded-xl shadow-md border border-slate-200 overflow-hidden">
-          <div className="bg-indigo-950 text-white p-8 flex flex-col justify-between">
+          <div className="bg-[#1c1c1d] text-white p-8 flex flex-col justify-between">
             <div className="space-y-4">
-              <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-indigo-900/80 border border-indigo-700/60 text-indigo-200 text-[11px] font-semibold tracking-wide">
+              <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-slate-800 border border-slate-700 text-slate-200 text-[11px] font-semibold tracking-wide">
                 VAIDH LEGAL WORKSPACE
               </div>
               <h1 className="text-2xl font-bold tracking-tight leading-snug">
                 Matter Management &amp; Collaborative Drafting
               </h1>
-              <p className="text-sm text-indigo-200/90 leading-relaxed">
+              <p className="text-sm text-slate-300 leading-relaxed">
                 Firm-isolated case files, encrypted document storage, evidence-linked reviews, and
                 real-time collaborative editing.
               </p>
             </div>
-            <div className="pt-6 border-t border-indigo-900 text-xs text-indigo-300/80">
+            <div className="pt-6 border-t border-slate-800 text-xs text-slate-400">
               Sessions are scoped per browser tab so you can test multiple lawyers concurrently.
             </div>
           </div>
@@ -402,7 +410,7 @@ export default function WorkspacePage() {
                     key={acc.email}
                     type="button"
                     onClick={() => handleLogin(acc.email, "vaidh-test-password")}
-                    className="w-full flex items-center justify-between px-3 py-2 text-xs rounded-lg border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/40 focus:outline-none focus:ring-2 focus:ring-indigo-600/20 transition text-left"
+                    className="w-full flex items-center justify-between px-3 py-2 text-xs rounded-lg border border-slate-200 hover:border-slate-400 hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-slate-400/20 transition text-left"
                   >
                     <div>
                       <div className="font-semibold text-slate-800">{acc.name}</div>
@@ -432,26 +440,28 @@ export default function WorkspacePage() {
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
       {/* Top Bar */}
-      <header className="h-14 bg-indigo-950 text-white px-6 flex items-center justify-between border-b border-indigo-900 shrink-0">
+      <header className="h-14 bg-[#1c1c1d] text-white px-6 flex items-center justify-between border-b border-neutral-800 shrink-0">
         <div className="flex items-center gap-3">
-          <div className="w-7 h-7 rounded-lg bg-indigo-600 flex items-center justify-center font-bold text-sm shadow-xs">
+          <div className="w-7 h-7 rounded-lg bg-slate-700 flex items-center justify-center font-bold text-sm shadow-xs">
             V
           </div>
           <span className="font-semibold tracking-tight text-sm">Vaidh Legal Workspace</span>
-          <span className="text-indigo-700">|</span>
-          <span className="text-xs text-indigo-200">{user.firm_name}</span>
+          <span className="text-slate-600">|</span>
+          <span className="text-xs text-slate-300">{user.firm_name}</span>
         </div>
 
         <div className="flex items-center gap-4">
-          <div className="text-right hidden sm:block">
-            <div className="text-xs font-medium text-white">{user.name}</div>
-            <div className="text-[10px] text-indigo-300 uppercase tracking-wider">
+          <div className="text-right">
+            <div className="text-xs font-semibold text-white">
+              {user.name} <span className="font-normal text-slate-300">({user.email})</span>
+            </div>
+            <div className="text-[10px] text-slate-400 uppercase tracking-wider">
               {user.firm_role}
             </div>
           </div>
           <button
             onClick={handleLogout}
-            className="px-3 py-1.5 text-xs font-medium bg-indigo-900/80 hover:bg-indigo-800 text-indigo-100 rounded-lg border border-indigo-700/60 focus:outline-none focus:ring-2 focus:ring-indigo-400 transition"
+            className="px-3 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 rounded-lg border border-slate-700 focus:outline-none focus:ring-2 focus:ring-slate-400 transition"
           >
             Sign Out
           </button>
@@ -473,9 +483,9 @@ export default function WorkspacePage() {
                     <button
                       key={c.id}
                       onClick={() => setSelectedCaseId(c.id)}
-                      className={`w-full text-left px-3 py-2.5 rounded-lg text-sm border focus:outline-none focus:ring-2 focus:ring-indigo-600/25 transition ${
+                      className={`w-full text-left px-3 py-2.5 rounded-lg text-sm border focus:outline-none focus:ring-2 focus:ring-slate-500/25 transition ${
                         active
-                          ? "bg-indigo-900 text-white border-indigo-900 shadow-xs"
+                          ? "bg-[#1c1c1d] text-white border-[#1c1c1d] shadow-xs"
                           : "bg-white text-slate-700 border-slate-200 hover:border-slate-300 hover:bg-slate-50"
                       }`}
                     >
@@ -485,7 +495,7 @@ export default function WorkspacePage() {
                           <span
                             className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium ${
                               active
-                                ? "bg-indigo-800 text-amber-200"
+                                ? "bg-slate-800 text-amber-200"
                                 : "bg-amber-50 text-amber-800 border border-amber-200"
                             }`}
                           >
@@ -495,7 +505,7 @@ export default function WorkspacePage() {
                       </div>
                       <div
                         className={`text-xs mt-0.5 ${
-                          active ? "text-indigo-200" : "text-slate-500"
+                          active ? "text-slate-300" : "text-slate-500"
                         }`}
                       >
                         {c.client_name} • {c.my_role}
@@ -657,7 +667,7 @@ export default function WorkspacePage() {
                             + Folder
                           </Button>
                         </form>
-                        <label className="inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-indigo-900 text-white rounded-lg cursor-pointer hover:bg-indigo-800 transition">
+                        <label className="inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium bg-[#1c1c1d] text-white rounded-lg cursor-pointer hover:bg-[#2a2a2c] transition">
                           Upload File
                           <input type="file" className="hidden" onChange={handleUpload} />
                         </label>
@@ -672,7 +682,7 @@ export default function WorkspacePage() {
                         <button
                           key={f.id}
                           onClick={() => setCurrentFolderId(f.id)}
-                          className="flex items-center gap-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/30 text-left focus:outline-none focus:ring-2 focus:ring-indigo-600/20 transition"
+                          className="flex items-center gap-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200 hover:border-slate-400 hover:bg-slate-100/60 text-left focus:outline-none focus:ring-2 focus:ring-slate-400/20 transition"
                         >
                           <span className="text-sm">📁</span>
                           <span className="text-xs font-medium text-slate-800 truncate">
@@ -737,7 +747,7 @@ export default function WorkspacePage() {
                                   {ext === "DOCX" && (
                                     <Link
                                       href={`/editor/${doc.id}`}
-                                      className="inline-flex items-center px-3 py-1.5 text-xs font-medium bg-indigo-900 text-white rounded-lg hover:bg-indigo-800 transition"
+                                      className="inline-flex items-center px-3 py-1.5 text-xs font-medium bg-[#1c1c1d] text-white rounded-lg hover:bg-[#2a2a2c] transition"
                                     >
                                       Open in Editor
                                     </Link>

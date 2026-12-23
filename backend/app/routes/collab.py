@@ -54,6 +54,8 @@ async def collab_websocket(
             mtype = msg.get("type")
             if mtype == "ping":
                 await websocket.send_json({"type": "pong"})
+            elif mtype == "awareness":
+                await collab_manager.broadcast_awareness(peer, msg)
             elif mtype == "yjs_update":
                 # Refresh DB session state so recent revocations are immediately visible
                 db.expire_all()

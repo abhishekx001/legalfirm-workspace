@@ -191,6 +191,30 @@ class CollabRoomManager:
                     pass
         return True
 
+    async def broadcast_awareness(
+        self,
+        peer: ActivePeer,
+        payload: dict,
+    ) -> None:
+        """Relay live cursor position & typing state in-memory (no DB write for <5ms latency)."""
+        key = (peer.doc_id, peer.branch_id)
+        for other in list(self.rooms.get(key, [])):
+            if other.websocket != peer.websocket:
+                try:
+                    await other.websocket.send_json(
+                        {
+                            "type": "awareness",
+                            "user_id": peer.user_id,
+                            "user_name": peer.user_name,
+                            "from": payload.get("from"),
+                            "to": payload.get("to"),
+                            "is_typing": bool(payload.get("is_typing", False)),
+                            "sent_at_ms": payload.get("sent_at_ms"),
+                        }
+                    )
+                except Exception:
+                    pass
+
     async def revoke_user_case_connections(self, case_id: str, user_id: str) -> None:
         """Immediately disconnect open WebSockets when a member is removed or downgraded."""
         for key, peers in list(self.rooms.items()):

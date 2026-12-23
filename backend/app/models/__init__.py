@@ -1,4 +1,13 @@
-from app.models.editor import Branch, CollabState, Comment, DocumentVersion, ReviewFinding
+from app.models.editor import (
+    ApprovalHistory,
+    Branch,
+    CollabState,
+    Comment,
+    DocumentVersion,
+    MergeConflict,
+    MergeRequest,
+    ReviewFinding,
+)
 from app.models.workspace import (
     AuditLog,
     Case,
@@ -12,6 +21,7 @@ from app.models.workspace import (
 )
 
 __all__ = [
+    "ApprovalHistory",
     "AuditLog",
     "Branch",
     "Case",
@@ -24,6 +34,8 @@ __all__ = [
     "Firm",
     "Folder",
     "Invitation",
+    "MergeConflict",
+    "MergeRequest",
     "ReviewFinding",
     "User",
 ]

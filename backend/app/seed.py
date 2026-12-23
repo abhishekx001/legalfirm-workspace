@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.database import SessionLocal
 from app.models import (
+    ApprovalHistory,
     AuditLog,
     Branch,
     Case,
@@ -20,6 +21,8 @@ from app.models import (
     Firm,
     Folder,
     Invitation,
+    MergeConflict,
+    MergeRequest,
     ReviewFinding,
     User,
 )
@@ -38,6 +41,9 @@ DEFAULT_TEST_PASSWORD = "vaidh-test-password"
 
 def reset_and_seed(db: Session) -> dict:
     """Clear database & encrypted storage, then load firms, cases, users, and starting documents."""
+    db.query(ApprovalHistory).delete()
+    db.query(MergeConflict).delete()
+    db.query(MergeRequest).delete()
     db.query(CollabState).delete()
     db.query(ReviewFinding).delete()
     db.query(Comment).delete()

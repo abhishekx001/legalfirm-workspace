@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.deps import get_current_user, record_audit, verify_case_access
-from app.models import AuditLog, Case, CaseMembership, Client, Document, Folder, Invitation, User
+from app.models import AuditLog, Branch, Case, CaseMembership, Client, Document, Folder, Invitation, MergeRequest, User
 from app.services.collab_manager import collab_manager
 from app.services.security import ROLE_PERMISSIONS, generate_invite_token
 
@@ -81,6 +81,8 @@ def get_case_overview(case_id: str, user: User = Depends(get_current_user), db: 
         .all()
     )
 
+    branches = db.query(Branch).filter(Branch.case_id == case_id).all()
+    mrs = db.query(MergeRequest).filter(MergeRequest.case_id == case_id).all()
     return {
         "case": {
             "id": case.id,
@@ -120,8 +122,14 @@ def get_case_overview(case_id: str, user: User = Depends(get_current_user), db: 
             }
             for m, u in members_q
         ],
-        "branches": [],
-        "review_requests": [],
+        "branches": [
+            {"id": b.id, "document_id": b.document_id, "name": b.name, "head_version_id": b.head_version_id}
+            for b in branches
+        ],
+        "review_requests": [
+            {"id": m.id, "document_id": m.document_id, "status": m.status}
+            for m in mrs
+        ],
         "recent_activity": [
             {
                 "id": a.id,
@@ -153,6 +161,8 @@ def search_case_documents(
         )
         .all()
     )
+    branches = db.query(Branch).filter(Branch.case_id == case_id).all()
+    mrs = db.query(MergeRequest).filter(MergeRequest.case_id == case_id).all()
     return {
         "case_id": case_id,
         "query": q,
@@ -202,6 +212,8 @@ def invite_member(
         detail={"role": payload.role},
     )
     db.commit()
+    branches = db.query(Branch).filter(Branch.case_id == case_id).all()
+    mrs = db.query(MergeRequest).filter(MergeRequest.case_id == case_id).all()
     return {
         "invitation_id": invite.id,
         "token": raw_token,
@@ -246,6 +258,8 @@ def update_member_role(
         detail={"old_role": old_role, "new_role": payload.role},
     )
     db.commit()
+    branches = db.query(Branch).filter(Branch.case_id == case_id).all()
+    mrs = db.query(MergeRequest).filter(MergeRequest.case_id == case_id).all()
     return {"user_id": target_user_id, "role": membership.role}
 
 
@@ -283,4 +297,6 @@ async def remove_member(
     )
     db.commit()
     await collab_manager.revoke_user_case_connections(case_id, target_user_id)
+    branches = db.query(Branch).filter(Branch.case_id == case_id).all()
+    mrs = db.query(MergeRequest).filter(MergeRequest.case_id == case_id).all()
     return {"status": "removed", "user_id": target_user_id}

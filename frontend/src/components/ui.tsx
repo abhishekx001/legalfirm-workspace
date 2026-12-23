@@ -10,9 +10,9 @@ export function Button({
 }: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: ButtonVariant }) {
   const styles: Record<ButtonVariant, string> = {
     primary:
-      "bg-indigo-900 text-white border-indigo-900 hover:bg-indigo-800 focus:ring-indigo-600/30",
+      "bg-[#1c1c1d] text-white border-[#1c1c1d] hover:bg-[#2a2a2c] focus:ring-slate-500/30",
     secondary:
-      "bg-white text-slate-700 border-slate-300 hover:bg-slate-50 focus:ring-indigo-600/20",
+      "bg-white text-slate-700 border-slate-300 hover:bg-slate-50 focus:ring-slate-400/25",
     danger:
       "bg-red-600 text-white border-red-600 hover:bg-red-700 focus:ring-red-500/30",
     ghost:
@@ -53,9 +53,9 @@ export function Badge({
     green: "bg-emerald-50 text-emerald-700 border-emerald-200",
     amber: "bg-amber-50 text-amber-800 border-amber-200",
     red: "bg-red-50 text-red-700 border-red-200",
-    blue: "bg-blue-50 text-blue-700 border-blue-200",
+    blue: "bg-slate-100 text-slate-700 border-slate-300",
     gray: "bg-slate-100 text-slate-700 border-slate-200",
-    indigo: "bg-indigo-50 text-indigo-800 border-indigo-200",
+    indigo: "bg-slate-800 text-white border-slate-800",
   };
   return (
     <span
@@ -73,7 +73,7 @@ export function Input({
   return (
     <input
       {...props}
-      className={`px-3 py-1.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-600/25 focus:border-indigo-700 transition ${className}`}
+      className={`px-3 py-1.5 text-sm bg-white border border-slate-300 rounded-lg text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-500/25 focus:border-slate-700 transition ${className}`}
     />
   );
 }

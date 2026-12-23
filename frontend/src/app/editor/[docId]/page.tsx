@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import TipTapEditor from "../../../components/TipTapEditor";
 import { Badge, Button, Card, Input } from "../../../components/ui";
-import { apiFetch, CaseOverview, DocumentItem, fetchAuthorizedBlob } from "../../../lib/api";
+import { apiFetch, CaseOverview, DocumentItem, fetchAuthorizedBlob, UserInfo } from "../../../lib/api";
 import { useYjsCollab } from "../../../lib/useYjsCollab";
 
 interface EditorState {
@@ -60,16 +60,67 @@ interface ReviewFindingItem {
   corrected_by_name: string | null;
 }
 
+interface MergeConflictItem {
+  id: string;
+  paragraph_id: string;
+  base_text: string;
+  source_text: string;
+  target_text: string;
+  chosen_side: string | null;
+  chosen_text: string | null;
+  resolution_reason: string | null;
+  open_comments: { id: string; author: string; body: string }[];
+}
+
+interface MergeRequestDetail {
+  id: string;
+  source_branch_name: string;
+  target_branch_name: string;
+  base_version_id: string;
+  status: string;
+  review_note: string;
+  is_stale: boolean;
+  approved_by_name: string | null;
+  conflicts: MergeConflictItem[];
+  approval_history: {
+    id: string;
+    approved_by_name: string;
+    status: string;
+    note: string;
+    combined_hash: string;
+    created_at: string;
+  }[];
+}
+
+interface MergeRequestSummary {
+  id: string;
+  source_branch_name: string;
+  target_branch_name: string;
+  status: string;
+  created_at: string;
+}
+
 function DocumentEditorInner() {
   const params = useParams<{ docId: string }>();
   const docId = params.docId;
 
   const [token, setToken] = useState<string | null>(null);
+  const [currentUser, setCurrentUser] = useState<UserInfo | null>(null);
   const [editorState, setEditorState] = useState<EditorState | null>(null);
   const [caseOverview, setCaseOverview] = useState<CaseOverview | null>(null);
   const [findings, setFindings] = useState<ReviewFindingItem[]>([]);
 
-  const [rightTab, setRightTab] = useState<"source" | "comments" | "review">("source");
+  const [rightTab, setRightTab] = useState<"source" | "comments" | "review" | "merge">("source");
+  const [selectedBranchId, setSelectedBranchId] = useState<string | null>(null);
+  const [newBranchName, setNewBranchName] = useState("");
+  const [mergeList, setMergeList] = useState<MergeRequestSummary[]>([]);
+  const [selectedMrId, setSelectedMrId] = useState<string | null>(null);
+  const [mrDetail, setMrDetail] = useState<MergeRequestDetail | null>(null);
+  const [srcBranchId, setSrcBranchId] = useState("");
+  const [tgtBranchId, setTgtBranchId] = useState("");
+  const [conflictReasons, setConflictReasons] = useState<Record<string, string>>({});
+  const [reviewNote, setReviewNote] = useState("");
+  const [mergeMsg, setMergeMsg] = useState<string | null>(null);
   const [sourceDocId, setSourceDocId] = useState<string>("SRC-TERMS-v1");
   const [sourcePreview, setSourcePreview] = useState<{ blobUrl: string | null; text: string | null } | null>(null);
 
@@ -83,21 +134,39 @@ function DocumentEditorInner() {
   const collab = useYjsCollab(
     docId,
     editorState?.active_branch.id ?? null,
-    token
+    token,
+    editorState?.active_version.id ?? null
   );
 
   const loadAll = useCallback(
-    async (authToken: string, versionId?: string) => {
-      const qs = versionId ? `?version_id=${encodeURIComponent(versionId)}` : "";
+    async (authToken: string, branchId?: string | null, versionId?: string) => {
+      const paramsList: string[] = [];
+      if (branchId) paramsList.push(`branch_id=${encodeURIComponent(branchId)}`);
+      if (versionId) paramsList.push(`version_id=${encodeURIComponent(versionId)}`);
+      const qs = paramsList.length ? `?${paramsList.join("&")}` : "";
       const ed = await apiFetch<EditorState>(`/api/documents/${docId}/editor${qs}`, authToken);
       setEditorState(ed);
+      setSelectedBranchId(ed.active_branch.id);
 
-      const [ov, rev] = await Promise.all([
+      const [ov, rev, mrs] = await Promise.all([
         apiFetch<CaseOverview>(`/api/cases/${ed.document.case_id}`, authToken),
         apiFetch<{ findings: ReviewFindingItem[] }>(`/api/cases/${ed.document.case_id}/review-table`, authToken),
+        apiFetch<{ merge_requests: MergeRequestSummary[] }>(`/api/documents/${docId}/merge-requests`, authToken),
       ]);
       setCaseOverview(ov);
       setFindings(rev.findings);
+      setMergeList(mrs.merge_requests);
+
+      if (ed.branches.length >= 2) {
+        setSrcBranchId((prev) => {
+          if (prev && ed.branches.some((b) => b.id === prev)) return prev;
+          return ed.branches[ed.branches.length - 1].id;
+        });
+        setTgtBranchId((prev) => {
+          if (prev && ed.branches.some((b) => b.id === prev)) return prev;
+          return ed.branches[0].id;
+        });
+      }
 
       if (ov.documents.length > 0 && !ov.documents.some((d) => d.id === sourceDocId)) {
         const fallback = ov.documents.find((d) => d.id !== docId) || ov.documents[0];
@@ -107,8 +176,21 @@ function DocumentEditorInner() {
     [docId, sourceDocId]
   );
 
+  const loadMrDetail = useCallback(async (authToken: string, mrId: string) => {
+    try {
+      const det = await apiFetch<MergeRequestDetail>(`/api/merge-requests/${mrId}`, authToken);
+      setMrDetail(det);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not load merge request");
+    }
+  }, []);
+
   useEffect(() => {
     const saved = window.sessionStorage.getItem("vaidh_token");
+    const savedUser = window.sessionStorage.getItem("vaidh_user");
+    if (savedUser) {
+      setCurrentUser(JSON.parse(savedUser));
+    }
     if (!saved) {
       setError("Please sign in on the main dashboard first.");
       return;
@@ -116,6 +198,14 @@ function DocumentEditorInner() {
     setToken(saved);
     loadAll(saved).catch((e) => setError(e.message));
   }, [loadAll]);
+
+  useEffect(() => {
+    if (currentUser && editorState) {
+      document.title = `${currentUser.name} (${currentUser.email}) — ${editorState.document.title}`;
+    } else if (currentUser) {
+      document.title = `${currentUser.name} (${currentUser.email}) — Vaidh`;
+    }
+  }, [currentUser, editorState]);
 
   useEffect(() => {
     if (!token || !caseOverview || !sourceDocId) return;
@@ -159,9 +249,109 @@ function DocumentEditorInner() {
           client_mutation_id: crypto.randomUUID(),
         }),
       });
-      await loadAll(token);
+      await loadAll(token, editorState.active_branch.id);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Save failed");
+    }
+  }
+
+  async function handleCreateBranch(e: React.FormEvent) {
+    e.preventDefault();
+    if (!token || !editorState || !newBranchName.trim()) return;
+    setError(null);
+    try {
+      const br = await apiFetch<{ id: string }>(`/api/documents/${docId}/branches`, token, {
+        method: "POST",
+        body: JSON.stringify({
+          name: newBranchName.trim(),
+          from_version_id: editorState.active_version.id,
+        }),
+      });
+      setNewBranchName("");
+      await loadAll(token, br.id);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not create branch");
+    }
+  }
+
+  async function handleDeleteBranch(branchId: string) {
+    if (!token || !editorState) return;
+    setError(null);
+    try {
+      await apiFetch(`/api/documents/${docId}/branches/${branchId}`, token, {
+        method: "DELETE",
+      });
+      setMergeMsg("Branch deleted.");
+      await loadAll(token);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not delete branch");
+    }
+  }
+
+  async function handleRestoreVersion() {
+    if (!token || !editorState) return;
+    setError(null);
+    try {
+      await apiFetch(`/api/documents/${docId}/branches/${editorState.active_branch.id}/restore`, token, {
+        method: "POST",
+        body: JSON.stringify({ version_id: editorState.active_version.id }),
+      });
+      await loadAll(token, editorState.active_branch.id);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Restore failed");
+    }
+  }
+
+  async function handleCreateMr(e: React.FormEvent) {
+    e.preventDefault();
+    if (!token || !srcBranchId || !tgtBranchId) return;
+    setError(null);
+    setMergeMsg(null);
+    try {
+      const res = await apiFetch<{ id: string }>(`/api/documents/${docId}/merge-requests`, token, {
+        method: "POST",
+        body: JSON.stringify({ source_branch_id: srcBranchId, target_branch_id: tgtBranchId }),
+      });
+      await loadAll(token, selectedBranchId);
+      setSelectedMrId(res.id);
+      await loadMrDetail(token, res.id);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Could not create merge request");
+    }
+  }
+
+  async function handleResolveConflict(conflictId: string, side: "source" | "target") {
+    if (!token || !selectedMrId) return;
+    const reason = conflictReasons[conflictId]?.trim() || `Selected ${side} wording`;
+    setError(null);
+    await apiFetch(`/api/merge-requests/${selectedMrId}/conflicts/${conflictId}/resolve`, token, {
+      method: "POST",
+      body: JSON.stringify({ chosen_side: side, resolution_reason: reason }),
+    });
+    await loadMrDetail(token, selectedMrId);
+  }
+
+  async function handleMrAction(action: "approve" | "merge" | "refresh-preview" | "request-changes") {
+    if (!token || !selectedMrId) return;
+    setError(null);
+    setMergeMsg(null);
+    try {
+      const body =
+        action === "approve" || action === "request-changes"
+          ? JSON.stringify({ note: reviewNote, client_mutation_id: crypto.randomUUID() })
+          : action === "merge"
+          ? JSON.stringify({ client_mutation_id: crypto.randomUUID() })
+          : undefined;
+      await apiFetch(`/api/merge-requests/${selectedMrId}/${action}`, token, {
+        method: "POST",
+        body,
+      });
+      setMergeMsg(`Action '${action}' succeeded.`);
+      await loadMrDetail(token, selectedMrId);
+      await loadAll(token, selectedBranchId);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : `Action ${action} failed`);
+      await loadMrDetail(token, selectedMrId);
     }
   }
 
@@ -252,29 +442,49 @@ function DocumentEditorInner() {
 
   const canEdit = caseOverview?.case.permissions.includes("edit") ?? false;
   const canComment = caseOverview?.case.permissions.includes("comment") ?? false;
+  const canApprove = caseOverview?.case.permissions.includes("approve") ?? false;
+  const canBranch = caseOverview?.case.permissions.includes("branch") ?? false;
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
       {/* Top Bar */}
-      <header className="h-14 bg-indigo-950 text-white px-6 flex items-center justify-between border-b border-indigo-900 shrink-0">
+      <header className="h-14 bg-[#1c1c1d] text-white px-6 flex items-center justify-between border-b border-neutral-800 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <Link
             href="/"
-            className="px-2.5 py-1 text-xs font-medium rounded-lg bg-indigo-900 hover:bg-indigo-800 border border-indigo-700/60 transition"
+            className="px-2.5 py-1 text-xs font-medium rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 transition"
           >
             ← Dashboard
           </Link>
           <span className="font-semibold text-sm truncate">{editorState.document.title}</span>
-          <span className="px-2 py-0.5 text-[11px] font-medium rounded-full bg-indigo-900 text-indigo-200 border border-indigo-700">
-            Branch: {editorState.active_branch.name} • v{editorState.active_version.version_number}
+          <select
+            value={editorState.active_branch.id}
+            onChange={(e) => token && loadAll(token, e.target.value)}
+            className="px-2 py-1 text-xs bg-slate-800 border border-slate-700 rounded-lg text-slate-100"
+            title="Switch branch"
+          >
+            {editorState.branches.map((b) => (
+              <option key={b.id} value={b.id}>
+                Branch: {b.name}
+              </option>
+            ))}
+          </select>
+          <span className="px-2 py-0.5 text-[11px] font-medium rounded-full bg-slate-800 text-slate-200 border border-slate-700">
+            v{editorState.active_version.version_number}
           </span>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {currentUser && (
+            <div className="hidden lg:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-xs">
+              <span className="font-semibold text-white">{currentUser.name}</span>
+              <span className="text-slate-400">({currentUser.email})</span>
+            </div>
+          )}
           <select
             value={editorState.active_version.id}
-            onChange={(e) => token && loadAll(token, e.target.value)}
-            className="px-2.5 py-1.5 text-xs bg-indigo-900 border border-indigo-700 rounded-lg text-indigo-100 focus:outline-none focus:ring-2 focus:ring-indigo-400"
+            onChange={(e) => token && loadAll(token, editorState.active_branch.id, e.target.value)}
+            className="px-2.5 py-1.5 text-xs bg-slate-800 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-500"
           >
             {editorState.versions.map((v) => (
               <option key={v.id} value={v.id}>
@@ -282,6 +492,11 @@ function DocumentEditorInner() {
               </option>
             ))}
           </select>
+          {canEdit && (
+            <Button variant="secondary" onClick={handleRestoreVersion}>
+              Restore
+            </Button>
+          )}
           <Button variant="secondary" onClick={handleExportDocx}>
             Export DOCX
           </Button>
@@ -304,6 +519,9 @@ function DocumentEditorInner() {
             contentJson={editorState.active_version.content_json}
             editable={canEdit}
             peers={collab.peers}
+            remoteCursors={collab.remoteCursors}
+            onRegisterCursorListener={collab.registerCursorListener}
+            onSendAwareness={collab.sendAwareness}
             syncStatus={collab.syncStatus}
             isOfflineSimulated={collab.isOfflineSimulated}
             onToggleOffline={collab.toggleOffline}
@@ -322,17 +540,23 @@ function DocumentEditorInner() {
           <div className="flex border-b border-slate-200 bg-slate-50">
             {(
               [
-                { id: "source", label: "Side-by-Side Source" },
+                { id: "source", label: "Source" },
                 { id: "comments", label: `Comments (${editorState.comments.length})` },
                 { id: "review", label: "Review Table" },
+                { id: "merge", label: `Branches & Merge (${mergeList.length})` },
               ] as const
             ).map((t) => (
               <button
                 key={t.id}
-                onClick={() => setRightTab(t.id)}
+                onClick={() => {
+                  setRightTab(t.id);
+                  if (t.id === "merge" && token) {
+                    loadAll(token, selectedBranchId);
+                  }
+                }}
                 className={`flex-1 py-3 text-xs font-semibold border-b-2 transition ${
                   rightTab === t.id
-                    ? "border-indigo-900 text-indigo-900 bg-white"
+                    ? "border-[#1c1c1d] text-[#1c1c1d] bg-white"
                     : "border-transparent text-slate-500 hover:text-slate-800"
                 }`}
               >
@@ -488,7 +712,7 @@ function DocumentEditorInner() {
                         setSourceDocId(f.source_document_id);
                         setRightTab("source");
                       }}
-                      className="text-left text-[11px] text-indigo-800 hover:underline block"
+                      className="text-left text-[11px] text-slate-700 font-medium hover:underline block"
                     >
                       Source: {f.source_label} — “{f.source_quote}”
                     </button>
@@ -522,6 +746,215 @@ function DocumentEditorInner() {
                     )}
                   </div>
                 ))}
+              </div>
+            )}
+
+            {rightTab === "merge" && (
+              <div className="space-y-4 text-xs">
+                {mergeMsg && (
+                  <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800">
+                    {mergeMsg}
+                  </div>
+                )}
+
+                {canBranch && (
+                  <form onSubmit={handleCreateBranch} className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                    <div className="font-semibold text-slate-800">Create New Branch (from v{editorState.active_version.version_number})</div>
+                    <div className="flex gap-2">
+                      <Input
+                        type="text"
+                        placeholder="e.g. arjun-payment-terms"
+                        value={newBranchName}
+                        onChange={(e) => setNewBranchName(e.target.value)}
+                        className="flex-1 text-xs"
+                      />
+                      <Button type="submit" variant="primary">+ Branch</Button>
+                    </div>
+                    {editorState.active_branch.name !== "main" && (
+                      <div className="flex items-center justify-between pt-1">
+                        <span className="text-[11px] text-slate-500">
+                          Active: <strong>{editorState.active_branch.name}</strong>
+                        </span>
+                        <Button
+                          type="button"
+                          variant="danger"
+                          onClick={() => handleDeleteBranch(editorState.active_branch.id)}
+                        >
+                          Delete Branch
+                        </Button>
+                      </div>
+                    )}
+                  </form>
+                )}
+
+                {canBranch && editorState.branches.length >= 2 && (
+                  <form onSubmit={handleCreateMr} className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-800">Request Review &amp; Merge Preview</span>
+                      <button
+                        type="button"
+                        onClick={() => token && loadAll(token, selectedBranchId)}
+                        className="text-[11px] text-slate-600 hover:underline"
+                      >
+                        ↻ Refresh Branches
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        value={srcBranchId}
+                        onChange={(e) => setSrcBranchId(e.target.value)}
+                        className="px-2 py-1.5 border border-slate-300 rounded-lg bg-white"
+                      >
+                        {editorState.branches.map((b) => (
+                          <option key={b.id} value={b.id}>From: {b.name}</option>
+                        ))}
+                      </select>
+                      <select
+                        value={tgtBranchId}
+                        onChange={(e) => setTgtBranchId(e.target.value)}
+                        className="px-2 py-1.5 border border-slate-300 rounded-lg bg-white"
+                      >
+                        {editorState.branches.map((b) => (
+                          <option key={b.id} value={b.id}>Into: {b.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <Button type="submit" variant="primary" className="w-full">
+                      Compare &amp; Create Merge Preview
+                    </Button>
+                  </form>
+                )}
+
+                <div className="space-y-1.5">
+                  <div className="font-semibold text-slate-700">Merge Requests</div>
+                  {mergeList.map((m) => (
+                    <button
+                      key={m.id}
+                      onClick={() => {
+                        setSelectedMrId(m.id);
+                        if (token) loadMrDetail(token, m.id);
+                      }}
+                      className={`w-full flex items-center justify-between p-2.5 rounded-lg border text-left ${
+                        selectedMrId === m.id ? "border-slate-900 bg-slate-50" : "border-slate-200 bg-white"
+                      }`}
+                    >
+                      <span className="font-medium text-slate-900">
+                        {m.source_branch_name} → {m.target_branch_name}
+                      </span>
+                      <Badge
+                        tone={
+                          m.status === "merged" || m.status === "approved"
+                            ? "green"
+                            : "amber"
+                        }
+                      >
+                        {m.status}
+                      </Badge>
+                    </button>
+                  ))}
+                </div>
+
+                {mrDetail && (
+                  <div className="p-3.5 rounded-lg border border-slate-300 bg-white space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-900">
+                        {mrDetail.source_branch_name} → {mrDetail.target_branch_name}
+                      </span>
+                      <Badge tone={mrDetail.status === "merged" || mrDetail.status === "approved" ? "green" : "amber"}>
+                        {mrDetail.status}
+                      </Badge>
+                    </div>
+
+                    {mrDetail.is_stale && mrDetail.status !== "merged" && (
+                      <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 space-y-1.5">
+                        <div>A branch changed after this preview. Refresh preview &amp; re-approve.</div>
+                        <Button variant="secondary" onClick={() => handleMrAction("refresh-preview")}>
+                          Refresh Preview
+                        </Button>
+                      </div>
+                    )}
+
+                    {mrDetail.conflicts.map((c) => (
+                      <div key={c.id} className="p-2.5 rounded-lg bg-amber-50/60 border border-amber-200 space-y-2">
+                        <div className="font-semibold text-amber-900">Conflict on clause</div>
+                        <div className="text-[11px] bg-white p-2 rounded border border-slate-200">
+                          <strong>{mrDetail.source_branch_name}:</strong> {c.source_text}
+                        </div>
+                        <div className="text-[11px] bg-white p-2 rounded border border-slate-200">
+                          <strong>{mrDetail.target_branch_name}:</strong> {c.target_text}
+                        </div>
+                        {c.chosen_side ? (
+                          <div className="text-[11px] text-emerald-800 font-medium">
+                            Resolved ({c.chosen_side}): {c.resolution_reason}
+                          </div>
+                        ) : (
+                          canEdit && (
+                            <div className="space-y-1.5">
+                              <Input
+                                type="text"
+                                placeholder="Reason for resolution..."
+                                value={conflictReasons[c.id] ?? ""}
+                                onChange={(e) =>
+                                  setConflictReasons((prev) => ({ ...prev, [c.id]: e.target.value }))
+                                }
+                                className="w-full text-xs"
+                              />
+                              <div className="flex gap-2">
+                                <Button variant="secondary" onClick={() => handleResolveConflict(c.id, "source")}>
+                                  Keep {mrDetail.source_branch_name}
+                                </Button>
+                                <Button variant="secondary" onClick={() => handleResolveConflict(c.id, "target")}>
+                                  Keep {mrDetail.target_branch_name}
+                                </Button>
+                              </div>
+                            </div>
+                          )
+                        )}
+                      </div>
+                    ))}
+
+                    {mrDetail.status !== "merged" && (
+                      <div className="space-y-2 pt-2 border-t border-slate-200">
+                        <Input
+                          type="text"
+                          placeholder="Review / approval note..."
+                          value={reviewNote}
+                          onChange={(e) => setReviewNote(e.target.value)}
+                          className="w-full text-xs"
+                        />
+                        <div className="flex flex-wrap gap-2">
+                          {canComment && (
+                            <Button variant="secondary" onClick={() => handleMrAction("request-changes")}>
+                              Request Changes
+                            </Button>
+                          )}
+                          {canApprove && (
+                            <>
+                              <Button variant="primary" onClick={() => handleMrAction("approve")}>
+                                Approve (Partner)
+                              </Button>
+                              <Button variant="primary" onClick={() => handleMrAction("merge")}>
+                                Merge Approved
+                              </Button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {mrDetail.approval_history.length > 0 && (
+                      <div className="pt-2 border-t border-slate-200 space-y-1">
+                        <div className="font-semibold text-slate-700">Approval History</div>
+                        {mrDetail.approval_history.map((h) => (
+                          <div key={h.id} className="flex items-center justify-between text-[11px] text-slate-600">
+                            <span>{h.approved_by_name} ({h.combined_hash})</span>
+                            <Badge tone={h.status === "approved" ? "green" : "gray"}>{h.status}</Badge>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>
