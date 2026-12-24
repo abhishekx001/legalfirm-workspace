@@ -57,13 +57,26 @@ export interface ActivityItem {
   created_at: string;
 }
 
+export interface CaseBranchSummary {
+  id: string;
+  document_id: string;
+  name: string;
+  head_version_id: string | null;
+}
+
+export interface CaseReviewSummary {
+  id: string;
+  document_id: string;
+  status: string;
+}
+
 export interface CaseOverview {
   case: CaseSummary;
   folders: FolderItem[];
   documents: DocumentItem[];
   team_members: MemberItem[];
-  branches: unknown[];
-  review_requests: unknown[];
+  branches: CaseBranchSummary[];
+  review_requests: CaseReviewSummary[];
   recent_activity: ActivityItem[];
 }
 

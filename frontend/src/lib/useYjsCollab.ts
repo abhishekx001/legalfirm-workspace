@@ -64,6 +64,7 @@ export function useYjsCollab(
   const [revokedDetail, setRevokedDetail] = useState<string | null>(null);
   const [lastLatencyMs, setLastLatencyMs] = useState<number | null>(null);
   const [readyForSeed, setReadyForSeed] = useState(false);
+  const [offlineChanges, setOfflineChanges] = useState(0);
 
   const wsRef = useRef<WebSocket | null>(null);
   const idbRef = useRef<IndexeddbPersistence | null>(null);
@@ -105,6 +106,7 @@ export function useYjsCollab(
           }
           setPeers(msg.peers || []);
           setSyncStatus("saved");
+          setOfflineChanges(0);
           syncedRef.current = true;
           setReadyForSeed(true);
 
@@ -187,6 +189,7 @@ export function useYjsCollab(
       if (origin === "remote" || !syncedRef.current) return;
       const ws = wsRef.current;
       if (offlineRef.current || !ws || ws.readyState !== WebSocket.OPEN) {
+        setOfflineChanges((c) => c + 1);
         setSyncStatus((prev) => (prev === "revoked" ? "revoked" : "offline"));
         return;
       }
@@ -259,6 +262,7 @@ export function useYjsCollab(
     sendAwareness,
     registerCursorListener,
     syncStatus,
+    offlineChanges,
     isOfflineSimulated,
     toggleOffline,
     revokedDetail,

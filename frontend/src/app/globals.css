@@ -1,8 +1,8 @@
 @import "tailwindcss";
 
 :root {
-  --font-ui: "Poppins", "Inter", "Noto Sans Devanagari", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --font-doc: "Merriweather", "Noto Serif Devanagari", Georgia, "Times New Roman", serif;
+  --font-ui: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-doc: "Merriweather", "Noto Serif Devanagari", "Noto Sans Devanagari", Georgia, serif;
 }
 
 body {

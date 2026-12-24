@@ -1,15 +1,30 @@
 "use client";
 
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Extension } from "@tiptap/core";
 import Collaboration from "@tiptap/extension-collaboration";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { EditorContent, useEditor } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
+import {
+  ArrowDown,
+  ArrowUp,
+  Bold,
+  Copy,
+  Heading1,
+  Heading2,
+  Italic,
+  List,
+  ListOrdered,
+  Save,
+  WifiOff,
+  ShieldAlert,
+} from "lucide-react";
+import { toast } from "sonner";
 import * as Y from "yjs";
 import { PeerInfo, RemoteCursor, SyncStatus } from "../lib/useYjsCollab";
-import { Badge, Button } from "./ui";
+import { Button, Dialog, Input, Tooltip } from "./ui";
 
 const ParaIdExtension = Extension.create({
   name: "paraId",
@@ -110,9 +125,7 @@ interface TipTapEditorProps {
   onSendAwareness: (from: number, to: number, isTyping: boolean) => void;
   syncStatus: SyncStatus;
   isOfflineSimulated: boolean;
-  onToggleOffline: () => void;
   revokedDetail: string | null;
-  lastLatencyMs: number | null;
   onSaveVersion: (json: Record<string, unknown>, note: string) => Promise<void>;
   onSelectParagraph: (paraId: string | null, text: string) => void;
 }
@@ -122,19 +135,19 @@ export default function TipTapEditor({
   readyForSeed,
   contentJson,
   editable,
-  peers,
   remoteCursors,
   onRegisterCursorListener,
   onSendAwareness,
   syncStatus,
   isOfflineSimulated,
-  onToggleOffline,
   revokedDetail,
-  lastLatencyMs,
   onSaveVersion,
   onSelectParagraph,
 }: TipTapEditorProps) {
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [saveDialogOpen, setSaveDialogOpen] = useState(false);
+  const [changeNote, setChangeNote] = useState("");
+  const [savingVersion, setSavingVersion] = useState(false);
 
   const editor = useEditor(
     {
@@ -177,6 +190,18 @@ export default function TipTapEditor({
     [ydoc]
   );
 
+  // Ctrl+S opens Save Version dialog
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && editable && !revokedDetail) {
+        e.preventDefault();
+        setSaveDialogOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [editable, revokedDetail]);
+
   useEffect(() => {
     if (editor) {
       editor.setEditable(editable && !revokedDetail);
@@ -191,7 +216,6 @@ export default function TipTapEditor({
     }
   }, [editor, ydoc, readyForSeed, contentJson]);
 
-  // Push remote cursors into ProseMirror Decoration plugin immediately (bypassing React render delay)
   useEffect(() => {
     if (!editor) return;
     if (onRegisterCursorListener) {
@@ -232,6 +256,19 @@ export default function TipTapEditor({
     editor.commands.focus();
   }
 
+  async function submitSaveVersion(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editor) return;
+    setSavingVersion(true);
+    try {
+      await onSaveVersion(editor.getJSON(), changeNote.trim() || "Saved version");
+      setChangeNote("");
+      setSaveDialogOpen(false);
+    } finally {
+      setSavingVersion(false);
+    }
+  }
+
   if (!editor) {
     return (
       <div className="p-6 bg-white rounded-lg border border-slate-200 space-y-3">
@@ -242,158 +279,155 @@ export default function TipTapEditor({
     );
   }
 
-  const typingNames = Object.values(remoteCursors)
-    .filter((c) => c.is_typing)
-    .map((c) => c.user_name);
-
-  const statusMeta: Record<SyncStatus, { label: string; tone: "green" | "blue" | "amber" | "red" }> = {
-    saved: { label: "Saved", tone: "green" },
-    saving: { label: "Saving...", tone: "blue" },
-    offline: { label: "Offline (local buffer)", tone: "amber" },
-    revoked: { label: "Access Removed", tone: "red" },
-  };
-
-  const toolBtn = (active: boolean) =>
-    `px-2.5 py-1 text-xs font-medium rounded-md border focus:outline-none focus:ring-2 focus:ring-slate-400/25 transition ${
+  const iconBtn = (active: boolean) =>
+    `p-1.5 rounded-md border transition focus:outline-none focus:ring-2 focus:ring-slate-400/20 ${
       active
         ? "bg-[#1c1c1d] text-white border-[#1c1c1d]"
-        : "bg-white text-slate-700 border-slate-300 hover:bg-slate-100"
+        : "bg-white text-slate-600 border-transparent hover:bg-slate-100 hover:text-slate-900"
     }`;
 
   return (
     <div className="flex flex-col h-full bg-white rounded-lg border border-slate-200 shadow-xs overflow-hidden">
-      {/* Presence & Sync Bar */}
-      <div className="px-4 py-2 border-b border-slate-200 bg-slate-100/80 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-slate-500 font-medium">Online:</span>
-          {peers.map((p) => (
-            <span
-              key={p.user_id}
-              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-700 font-medium"
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-              {p.name}
-            </span>
-          ))}
-          {peers.length === 0 && <span className="text-slate-400">Disconnected</span>}
-          {typingNames.length > 0 && (
-            <span className="text-[11px] italic text-slate-600 ml-1">
-              • {typingNames.join(", ")} typing...
-            </span>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2">
-          {lastLatencyMs !== null && (
-            <span className="text-[11px] text-slate-500 tabular-nums">
-              Sync: {lastLatencyMs} ms
-            </span>
-          )}
-          <Badge tone={statusMeta[syncStatus].tone}>{statusMeta[syncStatus].label}</Badge>
-          <button
-            type="button"
-            onClick={onToggleOffline}
-            className={`px-2.5 py-1 text-xs rounded-lg border font-medium focus:outline-none focus:ring-2 focus:ring-slate-400/25 transition ${
-              isOfflineSimulated
-                ? "bg-amber-600 text-white border-amber-600 hover:bg-amber-700"
-                : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
-            }`}
-          >
-            {isOfflineSimulated ? "Go Online" : "Go Offline"}
-          </button>
-        </div>
-      </div>
-
-      {/* Formatting Toolbar */}
-      <div className="px-4 py-2 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2">
+      {/* Toolbar */}
+      <div className="px-4 py-2 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1">
-          <button
-            type="button"
-            disabled={!editable || !!revokedDetail}
-            onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
-            className={toolBtn(editor.isActive("heading", { level: 1 }))}
-          >
-            H1
-          </button>
-          <button
-            type="button"
-            disabled={!editable || !!revokedDetail}
-            onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
-            className={toolBtn(editor.isActive("heading", { level: 2 }))}
-          >
-            H2
-          </button>
-          <button
-            type="button"
-            disabled={!editable || !!revokedDetail}
-            onClick={() => editor.chain().focus().toggleBold().run()}
-            className={toolBtn(editor.isActive("bold"))}
-          >
-            B
-          </button>
-          <button
-            type="button"
-            disabled={!editable || !!revokedDetail}
-            onClick={() => editor.chain().focus().toggleItalic().run()}
-            className={toolBtn(editor.isActive("italic"))}
-          >
-            I
-          </button>
-          <button
-            type="button"
-            disabled={!editable || !!revokedDetail}
-            onClick={() => editor.chain().focus().toggleBulletList().run()}
-            className={toolBtn(editor.isActive("bulletList"))}
-          >
-            • List
-          </button>
-          <button
-            type="button"
-            disabled={!editable || !!revokedDetail}
-            onClick={() => editor.chain().focus().toggleOrderedList().run()}
-            className={toolBtn(editor.isActive("orderedList"))}
-          >
-            1. List
-          </button>
-          <span className="mx-1 text-slate-300">|</span>
-          <button
-            type="button"
-            disabled={!editable || !!revokedDetail}
-            onClick={() => moveCurrentParagraph(-1)}
-            className={toolBtn(false)}
-          >
-            Move ↑
-          </button>
-          <button
-            type="button"
-            disabled={!editable || !!revokedDetail}
-            onClick={() => moveCurrentParagraph(1)}
-            className={toolBtn(false)}
-          >
-            Move ↓
-          </button>
+          <Tooltip text="Heading 1">
+            <button
+              type="button"
+              aria-label="Heading 1"
+              disabled={!editable || !!revokedDetail}
+              onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
+              className={iconBtn(editor.isActive("heading", { level: 1 }))}
+            >
+              <Heading1 className="w-4 h-4" />
+            </button>
+          </Tooltip>
+          <Tooltip text="Heading 2">
+            <button
+              type="button"
+              aria-label="Heading 2"
+              disabled={!editable || !!revokedDetail}
+              onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
+              className={iconBtn(editor.isActive("heading", { level: 2 }))}
+            >
+              <Heading2 className="w-4 h-4" />
+            </button>
+          </Tooltip>
+          <Tooltip text="Bold">
+            <button
+              type="button"
+              aria-label="Bold"
+              disabled={!editable || !!revokedDetail}
+              onClick={() => editor.chain().focus().toggleBold().run()}
+              className={iconBtn(editor.isActive("bold"))}
+            >
+              <Bold className="w-4 h-4" />
+            </button>
+          </Tooltip>
+          <Tooltip text="Italic">
+            <button
+              type="button"
+              aria-label="Italic"
+              disabled={!editable || !!revokedDetail}
+              onClick={() => editor.chain().focus().toggleItalic().run()}
+              className={iconBtn(editor.isActive("italic"))}
+            >
+              <Italic className="w-4 h-4" />
+            </button>
+          </Tooltip>
+          <Tooltip text="Bullet list">
+            <button
+              type="button"
+              aria-label="Bullet list"
+              disabled={!editable || !!revokedDetail}
+              onClick={() => editor.chain().focus().toggleBulletList().run()}
+              className={iconBtn(editor.isActive("bulletList"))}
+            >
+              <List className="w-4 h-4" />
+            </button>
+          </Tooltip>
+          <Tooltip text="Numbered list">
+            <button
+              type="button"
+              aria-label="Numbered list"
+              disabled={!editable || !!revokedDetail}
+              onClick={() => editor.chain().focus().toggleOrderedList().run()}
+              className={iconBtn(editor.isActive("orderedList"))}
+            >
+              <ListOrdered className="w-4 h-4" />
+            </button>
+          </Tooltip>
+
+          <span className="mx-1.5 h-4 w-px bg-slate-200" />
+
+          <Tooltip text="Move selected clause up (preserves comments)">
+            <button
+              type="button"
+              disabled={!editable || !!revokedDetail}
+              onClick={() => moveCurrentParagraph(-1)}
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+            >
+              <ArrowUp className="w-3.5 h-3.5" /> Move clause up
+            </button>
+          </Tooltip>
+          <Tooltip text="Move selected clause down (preserves comments)">
+            <button
+              type="button"
+              disabled={!editable || !!revokedDetail}
+              onClick={() => moveCurrentParagraph(1)}
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+            >
+              <ArrowDown className="w-3.5 h-3.5" /> Move clause down
+            </button>
+          </Tooltip>
         </div>
 
         {editable && !revokedDetail && (
-          <Button
-            type="button"
-            variant="primary"
-            onClick={() => onSaveVersion(editor.getJSON(), "Saved snapshot")}
-          >
-            Save Version
-          </Button>
+          <Tooltip text="Autosave keeps your draft safe; saving a version creates a permanent history entry.">
+            <Button
+              type="button"
+              variant="primary"
+              onClick={() => setSaveDialogOpen(true)}
+            >
+              <Save className="w-3.5 h-3.5" />
+              Save version
+            </Button>
+          </Tooltip>
         )}
       </div>
 
+      {/* Offline & Access-Removed Banners */}
+      {(isOfflineSimulated || syncStatus === "offline") && !revokedDetail && (
+        <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 flex items-center gap-2 text-xs text-amber-900">
+          <WifiOff className="w-4 h-4 shrink-0 text-amber-700" />
+          <span>
+            You&apos;re offline. Your edits are kept in this tab and will sync when you reconnect.
+          </span>
+        </div>
+      )}
+
       {revokedDetail && (
-        <div className="px-4 py-2.5 bg-red-50 border-b border-red-200 text-xs font-medium text-red-800">
-          {revokedDetail}
+        <div className="px-4 py-3 bg-red-50 border-b border-red-200 flex flex-wrap items-center justify-between gap-2 text-xs text-red-800">
+          <div className="flex items-center gap-2 font-medium">
+            <ShieldAlert className="w-4 h-4 shrink-0 text-red-600" />
+            <span>Your unsent edits were NOT saved because your access was removed.</span>
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => {
+              navigator.clipboard.writeText(editor.getText());
+              toast.success("Copied your local text to clipboard");
+            }}
+          >
+            <Copy className="w-3.5 h-3.5" /> Copy my text
+          </Button>
         </div>
       )}
 
       {!editable && !revokedDetail && (
-        <div className="px-4 py-2 bg-amber-50 border-b border-amber-200 text-xs text-amber-800">
-          Read-only view: Your role (e.g., Invited Reviewer) can comment and review, but cannot edit document text.
+        <div className="px-4 py-2 bg-slate-100 border-b border-slate-200 text-xs text-slate-600">
+          Read-only mode: Your role can review and comment, but cannot edit document text.
         </div>
       )}
 
@@ -404,6 +438,36 @@ export default function TipTapEditor({
           className="min-h-[450px] max-w-3xl mx-auto text-[15px] leading-relaxed text-slate-900 focus:outline-none [&_.ProseMirror]:outline-none [&_.ProseMirror_h1]:text-xl [&_.ProseMirror_h1]:font-bold [&_.ProseMirror_h1]:mb-3 [&_.ProseMirror_h2]:text-lg [&_.ProseMirror_h2]:font-semibold [&_.ProseMirror_h2]:mt-5 [&_.ProseMirror_h2]:mb-2 [&_.ProseMirror_p]:mb-3 [&_.ProseMirror_ul]:list-disc [&_.ProseMirror_ul]:pl-6 [&_.ProseMirror_ol]:list-decimal [&_.ProseMirror_ol]:pl-6"
         />
       </div>
+
+      {/* Save Version Dialog */}
+      <Dialog
+        open={saveDialogOpen}
+        onClose={() => setSaveDialogOpen(false)}
+        title="Save Permanent Version"
+        description="Autosave keeps your draft safe; saving a version creates an immutable entry in version history."
+      >
+        <form onSubmit={submitSaveVersion} className="space-y-4">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Change note</label>
+            <Input
+              autoFocus
+              type="text"
+              placeholder="e.g. Updated liability cap to INR 4,000,000"
+              value={changeNote}
+              onChange={(e) => setChangeNote(e.target.value)}
+              className="w-full"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={() => setSaveDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={savingVersion}>
+              {savingVersion ? "Saving..." : "Save version"}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
     </div>
   );
 }

@@ -1,11 +1,41 @@
 "use client";
 
-import React, { Suspense, useCallback, useEffect, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ChevronDown,
+  ChevronUp,
+  GitBranch,
+  History,
+  Loader2,
+  RotateCcw,
+  Sparkles,
+  Wrench,
+} from "lucide-react";
+import { toast } from "sonner";
 import TipTapEditor from "../../../components/TipTapEditor";
-import { Badge, Button, Card, Input } from "../../../components/ui";
+import {
+  Badge,
+  Button,
+  Card,
+  Dialog,
+  DiffViewer,
+  Drawer,
+  DropdownMenu,
+  EmptyState,
+  Input,
+  Skeleton,
+  SourceChip,
+  StatusPill,
+  Stepper,
+  Tabs,
+  Tooltip,
+} from "../../../components/ui";
 import { apiFetch, CaseOverview, DocumentItem, fetchAuthorizedBlob, UserInfo } from "../../../lib/api";
+import { avatarColor, formatFullTime, getInitials, relativeTime } from "../../../lib/humanize";
 import { useYjsCollab } from "../../../lib/useYjsCollab";
 
 interface EditorState {
@@ -17,7 +47,7 @@ interface EditorState {
     source_revision: number;
     is_archived: boolean;
   };
-  branches: { id: string; name: string; head_version_id: string | null }[];
+  branches: { id: string; name: string; base_version_id: string | null; head_version_id: string | null }[];
   active_branch: { id: string; name: string; head_version_id: string | null };
   active_version: {
     id: string;
@@ -58,6 +88,7 @@ interface ReviewFindingItem {
   review_status: string;
   lawyer_correction: string | null;
   corrected_by_name: string | null;
+  corrected_at?: string | null;
 }
 
 interface MergeConflictItem {
@@ -77,10 +108,13 @@ interface MergeRequestDetail {
   source_branch_name: string;
   target_branch_name: string;
   base_version_id: string;
+  source_version_id: string;
+  target_version_id: string;
   status: string;
   review_note: string;
   is_stale: boolean;
   approved_by_name: string | null;
+  combined_hash: string;
   conflicts: MergeConflictItem[];
   approval_history: {
     id: string;
@@ -134,27 +168,11 @@ function DocumentEditorInner() {
   const [caseOverview, setCaseOverview] = useState<CaseOverview | null>(null);
   const [findings, setFindings] = useState<ReviewFindingItem[]>([]);
 
-  const [rightTab, setRightTab] = useState<"source" | "comments" | "review" | "merge" | "ai">("source");
+  const [rightTab, setRightTab] = useState<"source" | "comments" | "review" | "ai" | "merge">("source");
   const [selectedBranchId, setSelectedBranchId] = useState<string | null>(null);
-  const [newBranchName, setNewBranchName] = useState("");
-  const [mergeList, setMergeList] = useState<MergeRequestSummary[]>([]);
-  const [selectedMrId, setSelectedMrId] = useState<string | null>(null);
-  const [mrDetail, setMrDetail] = useState<MergeRequestDetail | null>(null);
-  const [srcBranchId, setSrcBranchId] = useState("");
-  const [tgtBranchId, setTgtBranchId] = useState("");
-  const [conflictReasons, setConflictReasons] = useState<Record<string, string>>({});
-  const [reviewNote, setReviewNote] = useState("");
-  const [mergeMsg, setMergeMsg] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [demoOpen, setDemoOpen] = useState(false);
 
-  const [aiRequests, setAiRequests] = useState<AIRequestItem[]>([]);
-  const [aiContext, setAiContext] = useState<CaseContextItem[]>([]);
-  const [aiInstruction, setAiInstruction] = useState("Make this clause clearer without changing amounts.");
-  const [aiMode, setAiMode] = useState<"normal" | "delayed" | "fail">("normal");
-  const [aiFeedback, setAiFeedback] = useState<Record<string, string>>({});
-  const [newCtxSource, setNewCtxSource] = useState("");
-  const [newCtxContent, setNewCtxContent] = useState("");
-  const [aiMsg, setAiMsg] = useState<string | null>(null);
-  const [aiSubTab, setAiSubTab] = useState<"rewrite" | "context">("rewrite");
   const [sourceDocId, setSourceDocId] = useState<string>("SRC-TERMS-v1");
   const [sourcePreview, setSourcePreview] = useState<{ blobUrl: string | null; text: string | null } | null>(null);
 
@@ -162,6 +180,29 @@ function DocumentEditorInner() {
   const [selectedParaText, setSelectedParaText] = useState<string>("");
   const [commentBody, setCommentBody] = useState("");
   const [correctionDrafts, setCorrectionDrafts] = useState<Record<string, string>>({});
+
+  // Branches & Merge
+  const [newBranchName, setNewBranchName] = useState("");
+  const [mergeList, setMergeList] = useState<MergeRequestSummary[]>([]);
+  const [selectedMrId, setSelectedMrId] = useState<string | null>(null);
+  const [mrDetail, setMrDetail] = useState<MergeRequestDetail | null>(null);
+  const [srcBranchId, setSrcBranchId] = useState("");
+  const [tgtBranchId, setTgtBranchId] = useState("");
+  const [conflictReasons, setConflictReasons] = useState<Record<string, string>>({});
+  const [customConflictText, setCustomConflictText] = useState<Record<string, string>>({});
+  const [reviewNote, setReviewNote] = useState("");
+  const [busyMrAction, setBusyMrAction] = useState<string | null>(null);
+
+  // AI Assistant
+  const [aiSubTab, setAiSubTab] = useState<"rewrite" | "context">("rewrite");
+  const [aiRequests, setAiRequests] = useState<AIRequestItem[]>([]);
+  const [aiContext, setAiContext] = useState<CaseContextItem[]>([]);
+  const [aiInstruction, setAiInstruction] = useState("Make this clause clearer without changing amounts.");
+  const [aiMode, setAiMode] = useState<"normal" | "delayed" | "fail">("normal");
+  const [aiFeedback, setAiFeedback] = useState<Record<string, string>>({});
+  const [newCtxSource, setNewCtxSource] = useState("");
+  const [newCtxContent, setNewCtxContent] = useState("");
+  const [showEarlierAi, setShowEarlierAi] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
 
@@ -219,18 +260,16 @@ function DocumentEditorInner() {
       const det = await apiFetch<MergeRequestDetail>(`/api/merge-requests/${mrId}`, authToken);
       setMrDetail(det);
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Could not load merge request");
+      toast.error(e instanceof Error ? e.message : "Could not load review");
     }
   }, []);
 
   useEffect(() => {
     const saved = window.sessionStorage.getItem("vaidh_token");
     const savedUser = window.sessionStorage.getItem("vaidh_user");
-    if (savedUser) {
-      setCurrentUser(JSON.parse(savedUser));
-    }
+    if (savedUser) setCurrentUser(JSON.parse(savedUser));
     if (!saved) {
-      setError("Please sign in on the main dashboard first.");
+      setError("Please sign in on the workspace page first.");
       return;
     }
     setToken(saved);
@@ -255,17 +294,13 @@ function DocumentEditorInner() {
       try {
         if (targetDoc.mime_type === "application/pdf") {
           const blob = await fetchAuthorizedBlob(`/api/documents/${targetDoc.id}/preview`, token);
-          if (!cancelled) {
-            setSourcePreview({ blobUrl: URL.createObjectURL(blob), text: null });
-          }
+          if (!cancelled) setSourcePreview({ blobUrl: URL.createObjectURL(blob), text: null });
         } else {
           const meta = await apiFetch<{ extracted_text: string }>(`/api/documents/${targetDoc.id}`, token);
-          if (!cancelled) {
-            setSourcePreview({ blobUrl: null, text: meta.extracted_text });
-          }
+          if (!cancelled) setSourcePreview({ blobUrl: null, text: meta.extracted_text });
         }
       } catch (e: unknown) {
-        if (!cancelled) setError(e instanceof Error ? e.message : "Could not load source");
+        if (!cancelled) toast.error(e instanceof Error ? e.message : "Could not load source");
       }
     })();
 
@@ -276,7 +311,6 @@ function DocumentEditorInner() {
 
   async function handleSaveVersion(json: Record<string, unknown>, note: string) {
     if (!token || !editorState) return;
-    setError(null);
     try {
       await apiFetch(`/api/documents/${docId}/versions`, token, {
         method: "POST",
@@ -287,92 +321,105 @@ function DocumentEditorInner() {
           client_mutation_id: crypto.randomUUID(),
         }),
       });
+      toast.success("Permanent version saved");
       await loadAll(token, editorState.active_branch.id);
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Save failed");
+      toast.error(e instanceof Error ? e.message : "Save failed");
     }
   }
 
-  async function handleCreateBranch(e: React.FormEvent) {
+  async function handleCreateBranch(e: React.FormEvent, fromVersionId?: string) {
     e.preventDefault();
     if (!token || !editorState || !newBranchName.trim()) return;
-    setError(null);
     try {
       const br = await apiFetch<{ id: string }>(`/api/documents/${docId}/branches`, token, {
         method: "POST",
         body: JSON.stringify({
           name: newBranchName.trim(),
-          from_version_id: editorState.active_version.id,
+          from_version_id: fromVersionId || editorState.active_version.id,
         }),
       });
+      toast.success(`Branch "${newBranchName.trim()}" created`);
       setNewBranchName("");
+      setHistoryOpen(false);
       await loadAll(token, br.id);
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Could not create branch");
+      toast.error(e instanceof Error ? e.message : "Could not create branch");
     }
   }
 
   async function handleDeleteBranch(branchId: string) {
     if (!token || !editorState) return;
-    setError(null);
     try {
-      await apiFetch(`/api/documents/${docId}/branches/${branchId}`, token, {
-        method: "DELETE",
-      });
-      setMergeMsg("Branch deleted.");
+      await apiFetch(`/api/documents/${docId}/branches/${branchId}`, token, { method: "DELETE" });
+      toast.success("Branch deleted");
       await loadAll(token);
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Could not delete branch");
+      toast.error(e instanceof Error ? e.message : "Could not delete branch");
     }
   }
 
-  async function handleRestoreVersion() {
+  async function handleRestoreVersion(targetVersionId?: string) {
     if (!token || !editorState) return;
-    setError(null);
     try {
       await apiFetch(`/api/documents/${docId}/branches/${editorState.active_branch.id}/restore`, token, {
         method: "POST",
-        body: JSON.stringify({ version_id: editorState.active_version.id }),
+        body: JSON.stringify({ version_id: targetVersionId || editorState.active_version.id }),
       });
+      toast.success("Restored as a new version");
+      setHistoryOpen(false);
       await loadAll(token, editorState.active_branch.id);
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Restore failed");
+      toast.error(e instanceof Error ? e.message : "Restore failed");
     }
   }
 
   async function handleCreateMr(e: React.FormEvent) {
     e.preventDefault();
     if (!token || !srcBranchId || !tgtBranchId) return;
-    setError(null);
-    setMergeMsg(null);
     try {
       const res = await apiFetch<{ id: string }>(`/api/documents/${docId}/merge-requests`, token, {
         method: "POST",
         body: JSON.stringify({ source_branch_id: srcBranchId, target_branch_id: tgtBranchId }),
       });
+      toast.success("Merge preview created");
       await loadAll(token, selectedBranchId);
       setSelectedMrId(res.id);
       await loadMrDetail(token, res.id);
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Could not create merge request");
+      toast.error(e instanceof Error ? e.message : "Could not create merge request");
     }
   }
 
-  async function handleResolveConflict(conflictId: string, side: "source" | "target") {
+  async function handleResolveConflict(
+    conflictId: string,
+    side: "source" | "target" | "custom"
+  ) {
     if (!token || !selectedMrId) return;
-    const reason = conflictReasons[conflictId]?.trim() || `Selected ${side} wording`;
-    setError(null);
-    await apiFetch(`/api/merge-requests/${selectedMrId}/conflicts/${conflictId}/resolve`, token, {
-      method: "POST",
-      body: JSON.stringify({ chosen_side: side, resolution_reason: reason }),
-    });
-    await loadMrDetail(token, selectedMrId);
+    const reason = conflictReasons[conflictId]?.trim();
+    if (!reason) {
+      toast.error("Please enter a reason for resolving this conflict.");
+      return;
+    }
+    try {
+      await apiFetch(`/api/merge-requests/${selectedMrId}/conflicts/${conflictId}/resolve`, token, {
+        method: "POST",
+        body: JSON.stringify({
+          chosen_side: side,
+          chosen_text: side === "custom" ? customConflictText[conflictId] || "" : undefined,
+          resolution_reason: reason,
+        }),
+      });
+      toast.success("Conflict resolved");
+      await loadMrDetail(token, selectedMrId);
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : "Could not resolve conflict");
+    }
   }
 
   async function handleMrAction(action: "approve" | "merge" | "refresh-preview" | "request-changes") {
     if (!token || !selectedMrId) return;
-    setError(null);
-    setMergeMsg(null);
+    setBusyMrAction(action);
     try {
       const body =
         action === "approve" || action === "request-changes"
@@ -384,34 +431,44 @@ function DocumentEditorInner() {
         method: "POST",
         body,
       });
-      setMergeMsg(`Action '${action}' succeeded.`);
+      toast.success(
+        action === "merge"
+          ? "Merged cleanly into target branch"
+          : action === "approve"
+          ? "Partner approval recorded"
+          : "Review updated"
+      );
       await loadMrDetail(token, selectedMrId);
       await loadAll(token, selectedBranchId);
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : `Action ${action} failed`);
+      const msg = e instanceof Error ? e.message : `Action ${action} failed`;
+      toast.error(action === "merge" ? `Merge failed — nothing was saved (${msg})` : msg);
       await loadMrDetail(token, selectedMrId);
+    } finally {
+      setBusyMrAction(null);
     }
   }
 
-  async function handleAskAI(e: React.FormEvent) {
+  async function handleAskAI(e: React.FormEvent, overrideText?: string, overrideParaId?: string) {
     e.preventDefault();
-    if (!token || !editorState || !selectedParaId || !selectedParaText.trim()) return;
-    setError(null);
-    setAiMsg(null);
+    const paraId = overrideParaId || selectedParaId;
+    const text = overrideText || selectedParaText;
+    if (!token || !editorState || !paraId || !text.trim()) return;
     try {
       await apiFetch(`/api/documents/${docId}/ai-requests`, token, {
         method: "POST",
         body: JSON.stringify({
           branch_id: editorState.active_branch.id,
-          paragraph_id: selectedParaId,
-          selected_text: selectedParaText,
+          paragraph_id: paraId,
+          selected_text: text,
           instruction: aiInstruction,
           simulate_mode: aiMode,
         }),
       });
+      toast.success("AI rewrite requested");
       await loadAll(token, editorState.active_branch.id);
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "AI request failed");
+      toast.error(e instanceof Error ? e.message : "AI request failed");
     }
   }
 
@@ -420,8 +477,6 @@ function DocumentEditorInner() {
     action: "deliver" | "cancel" | "retry" | "accept" | "reject" | "undo"
   ) {
     if (!token || !editorState) return;
-    setError(null);
-    setAiMsg(null);
     try {
       const body =
         action === "deliver"
@@ -435,13 +490,13 @@ function DocumentEditorInner() {
         { method: "POST", body }
       );
       if (action === "deliver" && res.delivered === false && res.reason) {
-        setAiMsg(res.reason);
+        toast.warning(res.reason);
       } else {
-        setAiMsg(`AI action '${action}' completed.`);
+        toast.success(`AI ${action} complete`);
       }
       await loadAll(token, editorState.active_branch.id);
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : `AI ${action} failed`);
+      toast.error(e instanceof Error ? e.message : `AI ${action} failed`);
       await loadAll(token, editorState.active_branch.id);
     }
   }
@@ -455,6 +510,7 @@ function DocumentEditorInner() {
     });
     setNewCtxSource("");
     setNewCtxContent("");
+    toast.success("Case context added");
     await loadAll(token, editorState.active_branch.id);
   }
 
@@ -464,12 +520,14 @@ function DocumentEditorInner() {
       method: "PATCH",
       body: JSON.stringify({ allow_ai_send: !item.allow_ai_send }),
     });
+    toast.success(item.allow_ai_send ? "AI access blocked for this item" : "AI access allowed");
     await loadAll(token, editorState.active_branch.id);
   }
 
   async function handleDeleteContext(itemId: string) {
     if (!token || !editorState) return;
     await apiFetch(`/api/ai-context/${itemId}`, token, { method: "DELETE" });
+    toast.success("Context item removed");
     await loadAll(token, editorState.active_branch.id);
   }
 
@@ -487,14 +545,13 @@ function DocumentEditorInner() {
       a.click();
       URL.revokeObjectURL(url);
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Export failed");
+      toast.error(e instanceof Error ? e.message : "Export failed");
     }
   }
 
   async function handleAddComment(e: React.FormEvent) {
     e.preventDefault();
     if (!token || !editorState || !selectedParaId || !commentBody.trim()) return;
-    setError(null);
     try {
       await apiFetch(`/api/documents/${docId}/comments`, token, {
         method: "POST",
@@ -507,31 +564,61 @@ function DocumentEditorInner() {
         }),
       });
       setCommentBody("");
-      await loadAll(token);
+      toast.success("Comment added");
+      await loadAll(token, editorState.active_branch.id);
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Comment failed");
+      toast.error(e instanceof Error ? e.message : "Comment failed");
     }
   }
 
   async function handleToggleComment(commentId: string, nextStatus: "open" | "resolved") {
-    if (!token) return;
+    if (!token || !editorState) return;
     await apiFetch(`/api/comments/${commentId}`, token, {
       method: "PATCH",
       body: JSON.stringify({ status: nextStatus }),
     });
-    await loadAll(token);
+    await loadAll(token, editorState.active_branch.id);
   }
 
   async function handleSaveCorrection(findingId: string) {
-    if (!token) return;
+    if (!token || !editorState) return;
     const val = correctionDrafts[findingId];
     if (!val?.trim()) return;
     await apiFetch(`/api/review-findings/${findingId}`, token, {
       method: "PATCH",
       body: JSON.stringify({ lawyer_correction: val.trim() }),
     });
-    await loadAll(token);
+    toast.success("Lawyer correction saved (not partner approval)");
+    await loadAll(token, editorState.active_branch.id);
   }
+
+  // Group findings by field_name to detect disagreement accurately
+  const fieldDisagreement = useMemo(() => {
+    const map: Record<string, boolean> = {};
+    const grouped: Record<string, Set<string>> = {};
+    for (const f of findings) {
+      grouped[f.field_name] = grouped[f.field_name] || new Set();
+      grouped[f.field_name].add(f.extracted_value);
+    }
+    for (const [k, vals] of Object.entries(grouped)) {
+      map[k] = vals.size > 1;
+    }
+    return map;
+  }, [findings]);
+
+  // Split AI requests into active/latest vs earlier/superseded
+  const { primaryAiReqs, earlierAiReqs } = useMemo(() => {
+    const primary: AIRequestItem[] = [];
+    const earlier: AIRequestItem[] = [];
+    aiRequests.forEach((r, idx) => {
+      if (idx < 3 || r.status === "waiting_for_review" || r.status === "running") {
+        primary.push(r);
+      } else {
+        earlier.push(r);
+      }
+    });
+    return { primaryAiReqs: primary, earlierAiReqs: earlier };
+  }, [aiRequests]);
 
   if (error && !editorState) {
     return (
@@ -540,7 +627,7 @@ function DocumentEditorInner() {
           <p className="text-sm text-red-700">{error}</p>
           <Link
             href="/"
-            className="inline-block px-4 py-2 text-xs font-medium bg-indigo-900 text-white rounded-lg"
+            className="inline-block px-4 py-2 text-xs font-medium bg-[#1c1c1d] text-white rounded-lg"
           >
             Back to Workspace
           </Link>
@@ -551,9 +638,12 @@ function DocumentEditorInner() {
 
   if (!editorState) {
     return (
-      <div className="min-h-screen bg-slate-50 p-8 space-y-4">
-        <div className="h-10 w-64 bg-slate-200 rounded-lg animate-pulse" />
-        <div className="h-[500px] bg-white rounded-lg border border-slate-200 animate-pulse" />
+      <div className="min-h-screen bg-slate-50 p-6 space-y-4">
+        <Skeleton className="h-12 w-full" />
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <Skeleton className="lg:col-span-7 h-[600px]" />
+          <Skeleton className="lg:col-span-5 h-[600px]" />
+        </div>
       </div>
     );
   }
@@ -563,23 +653,51 @@ function DocumentEditorInner() {
   const canApprove = caseOverview?.case.permissions.includes("approve") ?? false;
   const canBranch = caseOverview?.case.permissions.includes("branch") ?? false;
 
+  const syncLabel =
+    collab.syncStatus === "revoked"
+      ? "Access removed"
+      : collab.syncStatus === "offline"
+      ? `Offline - ${collab.offlineChanges} changes waiting`
+      : collab.syncStatus === "saving"
+      ? "Saving..."
+      : "All changes saved";
+
+  const mergeStepIdx = !mrDetail
+    ? 0
+    : mrDetail.status === "merged"
+    ? 5
+    : mrDetail.status === "approved"
+    ? 4
+    : mrDetail.conflicts.some((c) => !c.chosen_side)
+    ? 1
+    : 3;
+
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
-      {/* Top Bar */}
-      <header className="h-14 bg-[#1c1c1d] text-white px-6 flex items-center justify-between border-b border-neutral-800 shrink-0">
+      {/* Slim White Header */}
+      <header className="h-14 bg-white border-b border-slate-200 px-5 flex items-center justify-between gap-4 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <Link
             href="/"
-            className="px-2.5 py-1 text-xs font-medium rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 transition"
+            aria-label="Back to workspace"
+            className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 hover:text-slate-900"
           >
-            ← Dashboard
+            <ArrowLeft className="w-4 h-4" />
           </Link>
-          <span className="font-semibold text-sm truncate">{editorState.document.title}</span>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h1 className="font-semibold text-sm text-slate-900 truncate">
+                {editorState.document.title}
+              </h1>
+              <Badge tone="gray">v{editorState.active_version.version_number}</Badge>
+            </div>
+          </div>
+
           <select
+            aria-label="Switch branch"
             value={editorState.active_branch.id}
             onChange={(e) => token && loadAll(token, e.target.value)}
-            className="px-2 py-1 text-xs bg-slate-800 border border-slate-700 rounded-lg text-slate-100"
-            title="Switch branch"
+            className="px-2.5 py-1 text-xs border border-slate-300 rounded-lg bg-slate-50 text-slate-800 font-medium"
           >
             {editorState.branches.map((b) => (
               <option key={b.id} value={b.id}>
@@ -587,50 +705,54 @@ function DocumentEditorInner() {
               </option>
             ))}
           </select>
-          <span className="px-2 py-0.5 text-[11px] font-medium rounded-full bg-slate-800 text-slate-200 border border-slate-700">
-            v{editorState.active_version.version_number}
-          </span>
+
+          <StatusPill status={collab.syncStatus} label={syncLabel} />
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          {currentUser && (
-            <div className="hidden lg:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-xs">
-              <span className="font-semibold text-white">{currentUser.name}</span>
-              <span className="text-slate-400">({currentUser.email})</span>
-            </div>
-          )}
-          <select
-            value={editorState.active_version.id}
-            onChange={(e) => token && loadAll(token, editorState.active_branch.id, e.target.value)}
-            className="px-2.5 py-1.5 text-xs bg-slate-800 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:ring-2 focus:ring-slate-500"
-          >
-            {editorState.versions.map((v) => (
-              <option key={v.id} value={v.id}>
-                v{v.version_number} — {v.change_note} ({v.author_name})
-              </option>
+        <div className="flex items-center gap-3 shrink-0">
+          {/* Presence Avatars */}
+          <div className="hidden sm:flex items-center -space-x-1.5">
+            {collab.peers.map((p) => (
+              <Tooltip key={p.user_id} text={p.name}>
+                <span
+                  className={`w-7 h-7 rounded-full border-2 border-white text-white text-[10px] font-semibold flex items-center justify-center ${avatarColor(
+                    p.user_id
+                  )}`}
+                >
+                  {getInitials(p.name)}
+                </span>
+              </Tooltip>
             ))}
-          </select>
-          {canEdit && (
-            <Button variant="secondary" onClick={handleRestoreVersion}>
-              Restore
-            </Button>
-          )}
-          <Button variant="secondary" onClick={handleExportDocx}>
-            Export DOCX
+          </div>
+
+          <Button variant="secondary" onClick={() => setHistoryOpen(true)}>
+            <History className="w-3.5 h-3.5" />
+            History ({editorState.versions.length})
           </Button>
+
+          <DropdownMenu
+            items={[
+              { label: "Export DOCX", onClick: handleExportDocx },
+              {
+                label: "Restore this version as new",
+                disabled: !canEdit,
+                onClick: () => handleRestoreVersion(),
+              },
+              {
+                label: "Delete active branch",
+                danger: true,
+                disabled: !canBranch || editorState.active_branch.name === "main",
+                onClick: () => handleDeleteBranch(editorState.active_branch.id),
+              },
+            ]}
+          />
         </div>
       </header>
 
-      {error && (
-        <div className="mx-6 mt-4 p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-800">
-          {error}
-        </div>
-      )}
-
       {/* Split Workspace */}
-      <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-6 p-6 min-h-0">
+      <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5 p-5 min-h-0">
         {/* Left: Collaborative Editor */}
-        <div className="lg:col-span-7 min-h-[620px]">
+        <div className="lg:col-span-7 min-h-[640px]">
           <TipTapEditor
             ydoc={collab.ydoc}
             readyForSeed={collab.readyForSeed}
@@ -642,9 +764,7 @@ function DocumentEditorInner() {
             onSendAwareness={collab.sendAwareness}
             syncStatus={collab.syncStatus}
             isOfflineSimulated={collab.isOfflineSimulated}
-            onToggleOffline={collab.toggleOffline}
             revokedDetail={collab.revokedDetail}
-            lastLatencyMs={collab.lastLatencyMs}
             onSaveVersion={handleSaveVersion}
             onSelectParagraph={(pid, txt) => {
               setSelectedParaId(pid);
@@ -653,38 +773,27 @@ function DocumentEditorInner() {
           />
         </div>
 
-        {/* Right: Source / Comments / Review / Branches / AI */}
-        <Card className="lg:col-span-5 flex flex-col overflow-hidden min-h-[620px]">
-          <div className="p-2 border-b border-slate-200 bg-slate-100/80 flex items-center gap-1 overflow-x-auto">
-            {(
-              [
+        {/* Right Panel */}
+        <Card className="lg:col-span-5 flex flex-col overflow-hidden min-h-[640px]">
+          <div className="px-3 pt-1 bg-white">
+            <Tabs
+              value={rightTab}
+              onChange={(id) => {
+                setRightTab(id as typeof rightTab);
+                if (id === "merge" && token) loadAll(token, selectedBranchId);
+              }}
+              items={[
                 { id: "source", label: "Source" },
-                { id: "comments", label: `Comments (${editorState.comments.length})` },
-                { id: "review", label: "Review" },
-                { id: "merge", label: `Branches (${mergeList.length})` },
-                { id: "ai", label: `AI (${aiRequests.length})` },
-              ] as const
-            ).map((t) => (
-              <button
-                key={t.id}
-                onClick={() => {
-                  setRightTab(t.id);
-                  if (t.id === "merge" && token) {
-                    loadAll(token, selectedBranchId);
-                  }
-                }}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap transition ${
-                  rightTab === t.id
-                    ? "bg-[#1c1c1d] text-white shadow-xs"
-                    : "text-slate-600 hover:bg-white hover:text-slate-900"
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
+                { id: "comments", label: "Comments", count: editorState.comments.length },
+                { id: "review", label: "Key terms", count: findings.length },
+                { id: "ai", label: "AI", count: aiRequests.length },
+                { id: "merge", label: "Branches", count: mergeList.length },
+              ]}
+            />
           </div>
 
           <div className="flex-1 overflow-y-auto p-4">
+            {/* SOURCE TAB */}
             {rightTab === "source" && (
               <div className="space-y-3 h-full flex flex-col">
                 <select
@@ -698,7 +807,7 @@ function DocumentEditorInner() {
                     </option>
                   ))}
                 </select>
-                <div className="flex-1 border border-slate-200 rounded-lg overflow-hidden bg-slate-100 p-3 flex flex-col gap-2">
+                <div className="flex-1 border border-slate-200 rounded-lg overflow-hidden bg-slate-50 p-3 flex flex-col gap-2">
                   {sourcePreview?.blobUrl ? (
                     <>
                       <div className="flex items-center justify-between px-2.5 py-1.5 bg-white rounded-md border border-slate-200 text-[11px] text-slate-600">
@@ -707,14 +816,14 @@ function DocumentEditorInner() {
                           href={sourcePreview.blobUrl}
                           target="_blank"
                           rel="noreferrer"
-                          className="text-indigo-700 font-medium hover:underline"
+                          className="text-slate-800 font-medium hover:underline"
                         >
                           Pop out ↗
                         </a>
                       </div>
                       <iframe
                         src={`${sourcePreview.blobUrl}#toolbar=0&navpanes=0&view=FitH`}
-                        className="w-full h-[500px] border border-slate-200 rounded-md bg-white shadow-xs"
+                        className="w-full h-[520px] border border-slate-200 rounded-md bg-white"
                       />
                     </>
                   ) : (
@@ -728,235 +837,7 @@ function DocumentEditorInner() {
               </div>
             )}
 
-            {rightTab === "ai" && (
-              <div className="space-y-4 text-xs">
-                <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 border border-slate-200">
-                  <button
-                    type="button"
-                    onClick={() => setAiSubTab("rewrite")}
-                    className={`flex-1 py-1.5 rounded-md font-medium transition ${
-                      aiSubTab === "rewrite"
-                        ? "bg-white text-slate-900 shadow-xs"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    AI Rewrite ({aiRequests.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAiSubTab("context")}
-                    className={`flex-1 py-1.5 rounded-md font-medium transition ${
-                      aiSubTab === "context"
-                        ? "bg-white text-slate-900 shadow-xs"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    Case Context ({aiContext.length})
-                  </button>
-                </div>
-
-                {aiMsg && (
-                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900">
-                    {aiMsg}
-                  </div>
-                )}
-
-                {aiSubTab === "rewrite" && (
-                  <>
-                    {canEdit && (
-                      <form onSubmit={handleAskAI} className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
-                        <div className="font-semibold text-slate-800">Selected-Text AI Rewrite</div>
-                        <div className="text-[11px] text-slate-500 bg-white p-2 rounded border border-slate-200">
-                          {selectedParaId
-                            ? `"${selectedParaText.slice(0, 110)}${selectedParaText.length > 110 ? "..." : ""}"`
-                            : "Click inside any paragraph in the left editor first."}
-                        </div>
-                        <Input
-                          type="text"
-                          value={aiInstruction}
-                          onChange={(e) => setAiInstruction(e.target.value)}
-                          className="w-full text-xs"
-                        />
-                        <div className="flex gap-2">
-                          <select
-                            value={aiMode}
-                            onChange={(e) => setAiMode(e.target.value as "normal" | "delayed" | "fail")}
-                            className="px-2 py-1.5 border border-slate-300 rounded-lg bg-white text-xs"
-                          >
-                            <option value="normal">Normal Demo Reply</option>
-                            <option value="delayed">Simulate Delayed Reply</option>
-                            <option value="fail">Simulate Failure</option>
-                          </select>
-                          <Button
-                            type="submit"
-                            variant="primary"
-                            disabled={!selectedParaId || !selectedParaText.trim()}
-                            className="flex-1"
-                          >
-                            Ask AI Rewrite
-                          </Button>
-                        </div>
-                      </form>
-                    )}
-
-                    <div className="space-y-2.5">
-                      {aiRequests.map((req) => (
-                        <div key={req.id} className="p-3.5 rounded-lg border border-slate-200 bg-white space-y-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-slate-800">
-                              Attempt #{req.attempt_number} • {req.progress}%
-                            </span>
-                            <Badge
-                              tone={
-                                req.status === "completed"
-                                  ? "green"
-                                  : req.status === "waiting_for_review"
-                                  ? "blue"
-                                  : req.status === "failed" || req.status === "stale"
-                                  ? "red"
-                                  : "amber"
-                              }
-                            >
-                              {req.status}
-                            </Badge>
-                          </div>
-
-                          <div className="text-[11px] text-slate-500">
-                            Sources: {req.source_refs.join(", ")}
-                          </div>
-
-                          <div className="p-2 rounded bg-slate-50 border border-slate-200 text-[11px]">
-                            <strong>Old:</strong> {req.selected_text}
-                          </div>
-                          {req.proposed_text && (
-                            <div className="p-2 rounded bg-emerald-50/70 border border-emerald-200 text-[11px]">
-                              <strong>Proposed:</strong> {req.proposed_text}
-                            </div>
-                          )}
-                          {req.error_message && (
-                            <div className="p-2 rounded bg-red-50 border border-red-200 text-[11px] text-red-700">
-                              {req.error_message}
-                            </div>
-                          )}
-
-                          {canEdit && (
-                            <div className="space-y-1.5 pt-1">
-                              {req.status === "waiting_for_review" && (
-                                <Input
-                                  type="text"
-                                  placeholder="Optional feedback..."
-                                  value={aiFeedback[req.id] ?? ""}
-                                  onChange={(e) =>
-                                    setAiFeedback((prev) => ({ ...prev, [req.id]: e.target.value }))
-                                  }
-                                  className="w-full text-xs"
-                                />
-                              )}
-                              <div className="flex flex-wrap gap-1.5">
-                                {req.status === "running" && (
-                                  <>
-                                    <Button variant="primary" onClick={() => handleAIAction(req, "deliver")}>
-                                      Deliver Reply
-                                    </Button>
-                                    <Button variant="secondary" onClick={() => handleAIAction(req, "cancel")}>
-                                      Cancel
-                                    </Button>
-                                  </>
-                                )}
-                                {(req.status === "failed" || req.status === "cancelled" || req.status === "running") && (
-                                  <Button variant="secondary" onClick={() => handleAIAction(req, "retry")}>
-                                    Retry
-                                  </Button>
-                                )}
-                                {req.status === "waiting_for_review" && (
-                                  <>
-                                    <Button variant="primary" onClick={() => handleAIAction(req, "accept")}>
-                                      Accept
-                                    </Button>
-                                    <Button variant="danger" onClick={() => handleAIAction(req, "reject")}>
-                                      Reject
-                                    </Button>
-                                  </>
-                                )}
-                                {req.status === "completed" && (
-                                  <Button variant="secondary" onClick={() => handleAIAction(req, "undo")}>
-                                    Undo AI Change
-                                  </Button>
-                                )}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                      {aiRequests.length === 0 && (
-                        <p className="text-center text-slate-400 py-6">
-                          No AI rewrite requests yet. Click a paragraph and ask AI above.
-                        </p>
-                      )}
-                    </div>
-                  </>
-                )}
-
-                {aiSubTab === "context" && (
-                  <div className="space-y-3">
-                    <p className="text-[11px] text-slate-500">
-                      Case-specific instructions sent to the AI service. Toggling or deleting context invalidates pending proposals.
-                    </p>
-                    {aiContext.map((ctx) => (
-                      <div key={ctx.id} className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-medium text-slate-900">{ctx.source_name}</span>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => handleToggleContext(ctx)}
-                              className={`px-2 py-0.5 text-[10px] rounded-full border font-medium ${
-                                ctx.allow_ai_send
-                                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                                  : "bg-red-50 text-red-700 border-red-200"
-                              }`}
-                            >
-                              {ctx.allow_ai_send ? "AI Allowed" : "AI Blocked"}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteContext(ctx.id)}
-                              className="text-[11px] text-red-600 hover:underline"
-                            >
-                              Delete
-                            </button>
-                          </div>
-                        </div>
-                        <p className="text-[11px] text-slate-600">{ctx.content}</p>
-                      </div>
-                    ))}
-                    {canEdit && (
-                      <form onSubmit={handleAddContext} className="p-3 rounded-lg border border-slate-200 bg-white space-y-2">
-                        <div className="font-semibold text-slate-800">Add Case Context</div>
-                        <Input
-                          type="text"
-                          placeholder="Source (e.g. Client call 22 June)"
-                          value={newCtxSource}
-                          onChange={(e) => setNewCtxSource(e.target.value)}
-                          className="w-full text-xs"
-                        />
-                        <div className="flex gap-1.5">
-                          <Input
-                            type="text"
-                            placeholder="Case instruction..."
-                            value={newCtxContent}
-                            onChange={(e) => setNewCtxContent(e.target.value)}
-                            className="flex-1 text-xs"
-                          />
-                          <Button type="submit" variant="primary">Add</Button>
-                        </div>
-                      </form>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
+            {/* COMMENTS TAB */}
             {rightTab === "comments" && (
               <div className="space-y-4">
                 {canComment && (
@@ -966,22 +847,22 @@ function DocumentEditorInner() {
                   >
                     <div className="text-[11px] text-slate-500">
                       {selectedParaId
-                        ? `Commenting on: "${selectedParaText.slice(0, 60)}..."`
+                        ? `Commenting on: "${selectedParaText.slice(0, 70)}..."`
                         : "Click inside any paragraph in the editor to attach a comment."}
                     </div>
                     <textarea
                       rows={2}
-                      placeholder="Write your legal review comment..."
+                      placeholder="Write a review comment..."
                       value={commentBody}
                       onChange={(e) => setCommentBody(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-600/20"
+                      className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
                     />
                     <Button
                       type="submit"
                       variant="primary"
                       disabled={!selectedParaId || !commentBody.trim()}
                     >
-                      Add Comment
+                      Add comment
                     </Button>
                   </form>
                 )}
@@ -990,22 +871,20 @@ function DocumentEditorInner() {
                   {editorState.comments.map((c) => (
                     <div
                       key={c.id}
-                      className={`p-3 rounded-lg border text-xs space-y-1.5 ${
+                      className={`p-3 rounded-lg border text-xs space-y-2 ${
                         c.location_status === "unresolved"
-                          ? "bg-amber-50/70 border-amber-300"
+                          ? "bg-amber-50/60 border-amber-200"
                           : "bg-white border-slate-200"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
                           <span className="font-semibold text-slate-900">{c.author_name}</span>
-                          <Badge tone={c.status === "resolved" ? "green" : "blue"}>
-                            {c.status}
-                          </Badge>
+                          <StatusPill status={c.status} />
                         </div>
                         <div className="flex items-center gap-1.5">
                           {c.location_status === "unresolved" && (
-                            <Badge tone="amber">Unresolved location</Badge>
+                            <Badge tone="amber">Location unresolved</Badge>
                           )}
                           <Button
                             variant="secondary"
@@ -1026,306 +905,106 @@ function DocumentEditorInner() {
                     </div>
                   ))}
                   {editorState.comments.length === 0 && (
-                    <p className="text-xs text-slate-400 text-center py-6">No comments yet.</p>
+                    <EmptyState
+                      title="No comments yet"
+                      description="Select a paragraph in the editor to start a threaded review comment."
+                    />
                   )}
                 </div>
               </div>
             )}
 
-            {rightTab === "ai" && (
-              <div className="space-y-4 text-xs">
-                <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 border border-slate-200">
-                  <button
-                    type="button"
-                    onClick={() => setAiSubTab("rewrite")}
-                    className={`flex-1 py-1.5 rounded-md font-medium transition ${
-                      aiSubTab === "rewrite"
-                        ? "bg-white text-slate-900 shadow-xs"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    AI Rewrite ({aiRequests.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAiSubTab("context")}
-                    className={`flex-1 py-1.5 rounded-md font-medium transition ${
-                      aiSubTab === "context"
-                        ? "bg-white text-slate-900 shadow-xs"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    Case Context ({aiContext.length})
-                  </button>
-                </div>
-
-                {aiMsg && (
-                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900">
-                    {aiMsg}
-                  </div>
-                )}
-
-                {aiSubTab === "rewrite" && (
-                  <>
-                    {canEdit && (
-                      <form onSubmit={handleAskAI} className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
-                        <div className="font-semibold text-slate-800">Selected-Text AI Rewrite</div>
-                        <div className="text-[11px] text-slate-500 bg-white p-2 rounded border border-slate-200">
-                          {selectedParaId
-                            ? `"${selectedParaText.slice(0, 110)}${selectedParaText.length > 110 ? "..." : ""}"`
-                            : "Click inside any paragraph in the left editor first."}
-                        </div>
-                        <Input
-                          type="text"
-                          value={aiInstruction}
-                          onChange={(e) => setAiInstruction(e.target.value)}
-                          className="w-full text-xs"
-                        />
-                        <div className="flex gap-2">
-                          <select
-                            value={aiMode}
-                            onChange={(e) => setAiMode(e.target.value as "normal" | "delayed" | "fail")}
-                            className="px-2 py-1.5 border border-slate-300 rounded-lg bg-white text-xs"
-                          >
-                            <option value="normal">Normal Demo Reply</option>
-                            <option value="delayed">Simulate Delayed Reply</option>
-                            <option value="fail">Simulate Failure</option>
-                          </select>
-                          <Button
-                            type="submit"
-                            variant="primary"
-                            disabled={!selectedParaId || !selectedParaText.trim()}
-                            className="flex-1"
-                          >
-                            Ask AI Rewrite
-                          </Button>
-                        </div>
-                      </form>
-                    )}
-
-                    <div className="space-y-2.5">
-                      {aiRequests.map((req) => (
-                        <div key={req.id} className="p-3.5 rounded-lg border border-slate-200 bg-white space-y-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-slate-800">
-                              Attempt #{req.attempt_number} • {req.progress}%
-                            </span>
-                            <Badge
-                              tone={
-                                req.status === "completed"
-                                  ? "green"
-                                  : req.status === "waiting_for_review"
-                                  ? "blue"
-                                  : req.status === "failed" || req.status === "stale"
-                                  ? "red"
-                                  : "amber"
-                              }
-                            >
-                              {req.status}
-                            </Badge>
-                          </div>
-
-                          <div className="text-[11px] text-slate-500">
-                            Sources: {req.source_refs.join(", ")}
-                          </div>
-
-                          <div className="p-2 rounded bg-slate-50 border border-slate-200 text-[11px]">
-                            <strong>Old:</strong> {req.selected_text}
-                          </div>
-                          {req.proposed_text && (
-                            <div className="p-2 rounded bg-emerald-50/70 border border-emerald-200 text-[11px]">
-                              <strong>Proposed:</strong> {req.proposed_text}
-                            </div>
-                          )}
-                          {req.error_message && (
-                            <div className="p-2 rounded bg-red-50 border border-red-200 text-[11px] text-red-700">
-                              {req.error_message}
-                            </div>
-                          )}
-
-                          {canEdit && (
-                            <div className="space-y-1.5 pt-1">
-                              {req.status === "waiting_for_review" && (
-                                <Input
-                                  type="text"
-                                  placeholder="Optional feedback..."
-                                  value={aiFeedback[req.id] ?? ""}
-                                  onChange={(e) =>
-                                    setAiFeedback((prev) => ({ ...prev, [req.id]: e.target.value }))
-                                  }
-                                  className="w-full text-xs"
-                                />
-                              )}
-                              <div className="flex flex-wrap gap-1.5">
-                                {req.status === "running" && (
-                                  <>
-                                    <Button variant="primary" onClick={() => handleAIAction(req, "deliver")}>
-                                      Deliver Reply
-                                    </Button>
-                                    <Button variant="secondary" onClick={() => handleAIAction(req, "cancel")}>
-                                      Cancel
-                                    </Button>
-                                  </>
-                                )}
-                                {(req.status === "failed" || req.status === "cancelled" || req.status === "running") && (
-                                  <Button variant="secondary" onClick={() => handleAIAction(req, "retry")}>
-                                    Retry
-                                  </Button>
-                                )}
-                                {req.status === "waiting_for_review" && (
-                                  <>
-                                    <Button variant="primary" onClick={() => handleAIAction(req, "accept")}>
-                                      Accept
-                                    </Button>
-                                    <Button variant="danger" onClick={() => handleAIAction(req, "reject")}>
-                                      Reject
-                                    </Button>
-                                  </>
-                                )}
-                                {req.status === "completed" && (
-                                  <Button variant="secondary" onClick={() => handleAIAction(req, "undo")}>
-                                    Undo AI Change
-                                  </Button>
-                                )}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                      {aiRequests.length === 0 && (
-                        <p className="text-center text-slate-400 py-6">
-                          No AI rewrite requests yet. Click a paragraph and ask AI above.
-                        </p>
-                      )}
-                    </div>
-                  </>
-                )}
-
-                {aiSubTab === "context" && (
-                  <div className="space-y-3">
-                    <p className="text-[11px] text-slate-500">
-                      Case-specific instructions sent to the AI service. Toggling or deleting context invalidates pending proposals.
-                    </p>
-                    {aiContext.map((ctx) => (
-                      <div key={ctx.id} className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-medium text-slate-900">{ctx.source_name}</span>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => handleToggleContext(ctx)}
-                              className={`px-2 py-0.5 text-[10px] rounded-full border font-medium ${
-                                ctx.allow_ai_send
-                                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                                  : "bg-red-50 text-red-700 border-red-200"
-                              }`}
-                            >
-                              {ctx.allow_ai_send ? "AI Allowed" : "AI Blocked"}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteContext(ctx.id)}
-                              className="text-[11px] text-red-600 hover:underline"
-                            >
-                              Delete
-                            </button>
-                          </div>
-                        </div>
-                        <p className="text-[11px] text-slate-600">{ctx.content}</p>
-                      </div>
-                    ))}
-                    {canEdit && (
-                      <form onSubmit={handleAddContext} className="p-3 rounded-lg border border-slate-200 bg-white space-y-2">
-                        <div className="font-semibold text-slate-800">Add Case Context</div>
-                        <Input
-                          type="text"
-                          placeholder="Source (e.g. Client call 22 June)"
-                          value={newCtxSource}
-                          onChange={(e) => setNewCtxSource(e.target.value)}
-                          className="w-full text-xs"
-                        />
-                        <div className="flex gap-1.5">
-                          <Input
-                            type="text"
-                            placeholder="Case instruction..."
-                            value={newCtxContent}
-                            onChange={(e) => setNewCtxContent(e.target.value)}
-                            className="flex-1 text-xs"
-                          />
-                          <Button type="submit" variant="primary">Add</Button>
-                        </div>
-                      </form>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
+            {/* KEY TERMS TAB (renamed from Review Table) */}
             {rightTab === "review" && (
               <div className="space-y-3">
                 <p className="text-xs text-slate-500">
-                  Values extracted from original sources. Missing notice periods appear as{" "}
-                  <strong>Unknown</strong>. Lawyer corrections do not replace partner approval.
+                  Extracted key terms linked to their original sources. Missing notice periods
+                  appear as <strong>Unknown</strong>.
                 </p>
-                {findings.map((f) => (
-                  <div
-                    key={f.id}
-                    className="p-3.5 rounded-lg border border-slate-200 bg-white space-y-2 text-xs"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold uppercase tracking-wide text-slate-700">
-                        {f.field_name.replace("_", " ")}
-                      </span>
-                      <Badge tone={f.source_availability === "Available" ? "green" : "amber"}>
-                        {f.source_availability}
-                      </Badge>
-                    </div>
-
-                    <div className="text-sm font-bold text-slate-900">{f.extracted_value}</div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSourceDocId(f.source_document_id);
-                        setRightTab("source");
-                      }}
-                      className="text-left text-[11px] text-slate-700 font-medium hover:underline block"
-                    >
-                      Source: {f.source_label} — “{f.source_quote}”
-                    </button>
-
-                    {f.lawyer_correction && (
-                      <div className="p-2 rounded-lg bg-blue-50 border border-blue-200 text-[11px] text-blue-900">
-                        <strong>Lawyer correction ({f.corrected_by_name}):</strong>{" "}
-                        {f.lawyer_correction} <em>(Not partner approval)</em>
+                {findings.map((f) => {
+                  const isMissing = f.extracted_value === "Unknown";
+                  const disagrees = fieldDisagreement[f.field_name];
+                  const inputType =
+                    f.field_name === "effective_date"
+                      ? "date"
+                      : f.field_name === "notice_period"
+                      ? "number"
+                      : "text";
+                  return (
+                    <Card key={f.id} className="p-3.5 space-y-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-900 capitalize">
+                          {f.field_name.replace("_", " ")}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          {isMissing ? (
+                            <Badge tone="gray">Unknown</Badge>
+                          ) : disagrees ? (
+                            <Badge tone="amber">Different values - needs review</Badge>
+                          ) : (
+                            <Badge tone="green">Consistent</Badge>
+                          )}
+                        </div>
                       </div>
-                    )}
 
-                    {canComment && (
-                      <div className="flex gap-1.5 pt-1">
-                        <Input
-                          type="text"
-                          placeholder="Enter correction (e.g. INR 4,000,000)"
-                          value={correctionDrafts[f.id] ?? ""}
-                          onChange={(e) =>
-                            setCorrectionDrafts((prev) => ({ ...prev, [f.id]: e.target.value }))
-                          }
-                          className="flex-1 text-xs"
-                        />
-                        <Button
-                          type="button"
-                          variant="primary"
-                          onClick={() => handleSaveCorrection(f.id)}
-                        >
-                          Save
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                ))}
+                      <div className="text-sm font-bold text-slate-900">{f.extracted_value}</div>
+
+                      <SourceChip
+                        label={f.source_label}
+                        availability={f.source_availability}
+                        onClick={() => {
+                          setSourceDocId(f.source_document_id);
+                          setRightTab("source");
+                        }}
+                      />
+                      <div className="text-[11px] text-slate-500 italic">“{f.source_quote}”</div>
+
+                      {f.lawyer_correction && (
+                        <div className="p-2.5 rounded-lg bg-blue-50 border border-blue-200 space-y-1">
+                          <div className="flex items-center justify-between">
+                            <Badge tone="blue">Lawyer correction</Badge>
+                            <span className="text-[10px] text-blue-700">
+                              {f.corrected_by_name}
+                              {f.corrected_at ? ` • ${relativeTime(f.corrected_at)}` : ""}
+                            </span>
+                          </div>
+                          <div className="font-semibold text-blue-950">{f.lawyer_correction}</div>
+                        </div>
+                      )}
+
+                      {canComment && (
+                        <div className="flex gap-1.5 pt-1">
+                          <Input
+                            type={inputType}
+                            placeholder={
+                              f.field_name === "liability_cap"
+                                ? "INR 4,000,000"
+                                : f.field_name === "notice_period"
+                                ? "Days (e.g. 30)"
+                                : "Correction..."
+                            }
+                            value={correctionDrafts[f.id] ?? ""}
+                            onChange={(e) =>
+                              setCorrectionDrafts((prev) => ({ ...prev, [f.id]: e.target.value }))
+                            }
+                            className="flex-1 text-xs"
+                          />
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            onClick={() => handleSaveCorrection(f.id)}
+                          >
+                            Save correction
+                          </Button>
+                        </div>
+                      )}
+                    </Card>
+                  );
+                })}
               </div>
             )}
 
+            {/* AI TAB */}
             {rightTab === "ai" && (
               <div className="space-y-4 text-xs">
                 <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 border border-slate-200">
@@ -1353,21 +1032,23 @@ function DocumentEditorInner() {
                   </button>
                 </div>
 
-                {aiMsg && (
-                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900">
-                    {aiMsg}
-                  </div>
-                )}
-
                 {aiSubTab === "rewrite" && (
-                  <>
+                  <div className="space-y-3">
                     {canEdit && (
-                      <form onSubmit={handleAskAI} className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
-                        <div className="font-semibold text-slate-800">Selected-Text AI Rewrite</div>
-                        <div className="text-[11px] text-slate-500 bg-white p-2 rounded border border-slate-200">
+                      <form
+                        onSubmit={(e) => handleAskAI(e)}
+                        className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5"
+                      >
+                        <div className="flex items-center gap-1.5 font-semibold text-slate-800">
+                          <Sparkles className="w-3.5 h-3.5 text-slate-700" />
+                          Selected-Text Rewrite
+                        </div>
+                        <div className="text-[11px] text-slate-600 bg-white p-2 rounded border border-slate-200">
                           {selectedParaId
-                            ? `"${selectedParaText.slice(0, 110)}${selectedParaText.length > 110 ? "..." : ""}"`
-                            : "Click inside any paragraph in the left editor first."}
+                            ? `"${selectedParaText.slice(0, 110)}${
+                                selectedParaText.length > 110 ? "..." : ""
+                              }"`
+                            : "Click inside a paragraph in the editor first."}
                         </div>
                         <Input
                           type="text"
@@ -1375,70 +1056,90 @@ function DocumentEditorInner() {
                           onChange={(e) => setAiInstruction(e.target.value)}
                           className="w-full text-xs"
                         />
-                        <div className="flex gap-2">
-                          <select
-                            value={aiMode}
-                            onChange={(e) => setAiMode(e.target.value as "normal" | "delayed" | "fail")}
-                            className="px-2 py-1.5 border border-slate-300 rounded-lg bg-white text-xs"
-                          >
-                            <option value="normal">Normal Demo Reply</option>
-                            <option value="delayed">Simulate Delayed Reply</option>
-                            <option value="fail">Simulate Failure</option>
-                          </select>
-                          <Button
-                            type="submit"
-                            variant="primary"
-                            disabled={!selectedParaId || !selectedParaText.trim()}
-                            className="flex-1"
-                          >
-                            Ask AI Rewrite
-                          </Button>
-                        </div>
+                        <Button
+                          type="submit"
+                          variant="primary"
+                          disabled={!selectedParaId || !selectedParaText.trim()}
+                          className="w-full"
+                        >
+                          Ask AI to rewrite
+                        </Button>
                       </form>
                     )}
 
-                    <div className="space-y-2.5">
-                      {aiRequests.map((req) => (
-                        <div key={req.id} className="p-3.5 rounded-lg border border-slate-200 bg-white space-y-2">
-                          <div className="flex items-center justify-between gap-2">
+                    {primaryAiReqs.map((req) => {
+                      const stepIdx =
+                        req.status === "queued"
+                          ? 0
+                          : req.status === "running"
+                          ? 1
+                          : req.status === "waiting_for_review"
+                          ? 2
+                          : 3;
+                      return (
+                        <Card key={req.id} className="p-3.5 space-y-2.5">
+                          <div className="flex items-center justify-between">
                             <span className="font-semibold text-slate-800">
-                              Attempt #{req.attempt_number} • {req.progress}%
+                              Attempt #{req.attempt_number}
                             </span>
-                            <Badge
-                              tone={
-                                req.status === "completed"
-                                  ? "green"
-                                  : req.status === "waiting_for_review"
-                                  ? "blue"
-                                  : req.status === "failed" || req.status === "stale"
-                                  ? "red"
-                                  : "amber"
-                              }
-                            >
-                              {req.status}
-                            </Badge>
+                            <StatusPill status={req.status} />
                           </div>
 
-                          <div className="text-[11px] text-slate-500">
-                            Sources: {req.source_refs.join(", ")}
-                          </div>
+                          <Stepper
+                            steps={["Queued", "Running", "Review", "Done"]}
+                            activeIndex={stepIdx}
+                          />
 
-                          <div className="p-2 rounded bg-slate-50 border border-slate-200 text-[11px]">
-                            <strong>Old:</strong> {req.selected_text}
-                          </div>
-                          {req.proposed_text && (
-                            <div className="p-2 rounded bg-emerald-50/70 border border-emerald-200 text-[11px]">
-                              <strong>Proposed:</strong> {req.proposed_text}
+                          {req.status === "running" && (
+                            <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
+                              <div
+                                className="bg-[#1c1c1d] h-1.5 transition-all"
+                                style={{ width: `${req.progress}%` }}
+                              />
                             </div>
                           )}
-                          {req.error_message && (
+
+                          <div className="flex flex-wrap gap-1">
+                            {req.source_refs.map((ref) => (
+                              <SourceChip key={ref} label={ref} />
+                            ))}
+                          </div>
+
+                          {req.status === "stale" && (
+                            <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 space-y-2">
+                              <div className="flex items-center gap-1.5 font-medium">
+                                <AlertTriangle className="w-3.5 h-3.5 text-amber-700" />
+                                The document changed since this request.
+                              </div>
+                              {canEdit && (
+                                <Button
+                                  variant="secondary"
+                                  onClick={(e) =>
+                                    handleAskAI(e, req.selected_text, req.paragraph_id)
+                                  }
+                                >
+                                  Create fresh proposal
+                                </Button>
+                              )}
+                            </div>
+                          )}
+
+                          {req.proposed_text ? (
+                            <DiffViewer oldText={req.selected_text} newText={req.proposed_text} />
+                          ) : (
+                            <div className="p-2 rounded bg-slate-50 border border-slate-200 text-[11px] text-slate-700">
+                              <strong>Selected:</strong> {req.selected_text}
+                            </div>
+                          )}
+
+                          {req.error_message && req.status !== "stale" && (
                             <div className="p-2 rounded bg-red-50 border border-red-200 text-[11px] text-red-700">
-                              {req.error_message}
+                              Could not complete this request. Click Retry to run a fresh attempt.
                             </div>
                           )}
 
                           {canEdit && (
-                            <div className="space-y-1.5 pt-1">
+                            <div className="space-y-2 pt-1">
                               {req.status === "waiting_for_review" && (
                                 <Input
                                   type="text"
@@ -1453,55 +1154,111 @@ function DocumentEditorInner() {
                               <div className="flex flex-wrap gap-1.5">
                                 {req.status === "running" && (
                                   <>
-                                    <Button variant="primary" onClick={() => handleAIAction(req, "deliver")}>
+                                    <Button
+                                      variant="primary"
+                                      onClick={() => handleAIAction(req, "deliver")}
+                                    >
                                       Deliver Reply
                                     </Button>
-                                    <Button variant="secondary" onClick={() => handleAIAction(req, "cancel")}>
+                                    <Button
+                                      variant="secondary"
+                                      onClick={() => handleAIAction(req, "cancel")}
+                                    >
                                       Cancel
                                     </Button>
                                   </>
                                 )}
-                                {(req.status === "failed" || req.status === "cancelled" || req.status === "running") && (
-                                  <Button variant="secondary" onClick={() => handleAIAction(req, "retry")}>
+                                {(req.status === "failed" ||
+                                  req.status === "cancelled" ||
+                                  req.status === "running") && (
+                                  <Button
+                                    variant="secondary"
+                                    onClick={() => handleAIAction(req, "retry")}
+                                  >
                                     Retry
                                   </Button>
                                 )}
                                 {req.status === "waiting_for_review" && (
                                   <>
-                                    <Button variant="primary" onClick={() => handleAIAction(req, "accept")}>
+                                    <Button
+                                      variant="primary"
+                                      onClick={() => handleAIAction(req, "accept")}
+                                    >
                                       Accept
                                     </Button>
-                                    <Button variant="danger" onClick={() => handleAIAction(req, "reject")}>
+                                    <Button
+                                      variant="danger"
+                                      onClick={() => handleAIAction(req, "reject")}
+                                    >
                                       Reject
                                     </Button>
                                   </>
                                 )}
                                 {req.status === "completed" && (
-                                  <Button variant="secondary" onClick={() => handleAIAction(req, "undo")}>
-                                    Undo AI Change
+                                  <Button
+                                    variant="secondary"
+                                    onClick={() => handleAIAction(req, "undo")}
+                                  >
+                                    <RotateCcw className="w-3 h-3" /> Undo
                                   </Button>
                                 )}
                               </div>
                             </div>
                           )}
-                        </div>
-                      ))}
-                      {aiRequests.length === 0 && (
-                        <p className="text-center text-slate-400 py-6">
-                          No AI rewrite requests yet. Click a paragraph and ask AI above.
-                        </p>
-                      )}
-                    </div>
-                  </>
+                        </Card>
+                      );
+                    })}
+
+                    {earlierAiReqs.length > 0 && (
+                      <div>
+                        <button
+                          type="button"
+                          onClick={() => setShowEarlierAi((v) => !v)}
+                          className="text-xs font-medium text-slate-500 hover:text-slate-800 inline-flex items-center gap-1"
+                        >
+                          {showEarlierAi ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                          Earlier attempts ({earlierAiReqs.length})
+                        </button>
+                        {showEarlierAi && (
+                          <div className="mt-2 space-y-2">
+                            {earlierAiReqs.map((r) => (
+                              <div
+                                key={r.id}
+                                className="p-2.5 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-between"
+                              >
+                                <span className="truncate max-w-[200px] text-slate-600">
+                                  Attempt #{r.attempt_number}: {r.selected_text}
+                                </span>
+                                <StatusPill status={r.status} />
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {aiRequests.length === 0 && (
+                      <EmptyState
+                        icon={<Sparkles className="w-5 h-5" />}
+                        title="No AI suggestions yet"
+                        description="Click a paragraph in the editor and ask AI to rewrite it."
+                      />
+                    )}
+                  </div>
                 )}
 
                 {aiSubTab === "context" && (
                   <div className="space-y-3">
                     <p className="text-[11px] text-slate-500">
-                      Case-specific instructions sent to the AI service. Toggling or deleting context invalidates pending proposals.
+                      Case-specific instructions. Removing or blocking context invalidates pending
+                      proposals.
                     </p>
                     {aiContext.map((ctx) => (
-                      <div key={ctx.id} className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                      <Card key={ctx.id} className="p-3 space-y-1.5">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-medium text-slate-900">{ctx.source_name}</span>
                           <div className="flex items-center gap-2">
@@ -1526,11 +1283,10 @@ function DocumentEditorInner() {
                           </div>
                         </div>
                         <p className="text-[11px] text-slate-600">{ctx.content}</p>
-                      </div>
+                      </Card>
                     ))}
                     {canEdit && (
-                      <form onSubmit={handleAddContext} className="p-3 rounded-lg border border-slate-200 bg-white space-y-2">
-                        <div className="font-semibold text-slate-800">Add Case Context</div>
+                      <form onSubmit={handleAddContext} className="p-3 rounded-lg border border-slate-200 bg-slate-50 space-y-2">
                         <Input
                           type="text"
                           placeholder="Source (e.g. Client call 22 June)"
@@ -1546,7 +1302,9 @@ function DocumentEditorInner() {
                             onChange={(e) => setNewCtxContent(e.target.value)}
                             className="flex-1 text-xs"
                           />
-                          <Button type="submit" variant="primary">Add</Button>
+                          <Button type="submit" variant="primary">
+                            Add
+                          </Button>
                         </div>
                       </form>
                     )}
@@ -1555,17 +1313,17 @@ function DocumentEditorInner() {
               </div>
             )}
 
+            {/* BRANCHES & MERGE WIZARD TAB */}
             {rightTab === "merge" && (
               <div className="space-y-4 text-xs">
-                {mergeMsg && (
-                  <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800">
-                    {mergeMsg}
-                  </div>
-                )}
-
                 {canBranch && (
-                  <form onSubmit={handleCreateBranch} className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
-                    <div className="font-semibold text-slate-800">Create New Branch (from v{editorState.active_version.version_number})</div>
+                  <form
+                    onSubmit={(e) => handleCreateBranch(e)}
+                    className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2"
+                  >
+                    <div className="font-semibold text-slate-800">
+                      New Branch (from v{editorState.active_version.version_number})
+                    </div>
                     <div className="flex gap-2">
                       <Input
                         type="text"
@@ -1574,35 +1332,26 @@ function DocumentEditorInner() {
                         onChange={(e) => setNewBranchName(e.target.value)}
                         className="flex-1 text-xs"
                       />
-                      <Button type="submit" variant="primary">+ Branch</Button>
+                      <Button type="submit" variant="primary">
+                        <GitBranch className="w-3.5 h-3.5" /> Create
+                      </Button>
                     </div>
-                    {editorState.active_branch.name !== "main" && (
-                      <div className="flex items-center justify-between pt-1">
-                        <span className="text-[11px] text-slate-500">
-                          Active: <strong>{editorState.active_branch.name}</strong>
-                        </span>
-                        <Button
-                          type="button"
-                          variant="danger"
-                          onClick={() => handleDeleteBranch(editorState.active_branch.id)}
-                        >
-                          Delete Branch
-                        </Button>
-                      </div>
-                    )}
                   </form>
                 )}
 
                 {canBranch && editorState.branches.length >= 2 && (
-                  <form onSubmit={handleCreateMr} className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2">
+                  <form
+                    onSubmit={handleCreateMr}
+                    className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-2"
+                  >
                     <div className="flex items-center justify-between">
-                      <span className="font-semibold text-slate-800">Request Review &amp; Merge Preview</span>
+                      <span className="font-semibold text-slate-800">Start Review &amp; Merge</span>
                       <button
                         type="button"
                         onClick={() => token && loadAll(token, selectedBranchId)}
-                        className="text-[11px] text-slate-600 hover:underline"
+                        className="text-[11px] text-slate-700 font-medium hover:underline"
                       >
-                        ↻ Refresh Branches
+                        ↻ Refresh
                       </button>
                     </div>
                     <div className="grid grid-cols-2 gap-2">
@@ -1612,7 +1361,9 @@ function DocumentEditorInner() {
                         className="px-2 py-1.5 border border-slate-300 rounded-lg bg-white"
                       >
                         {editorState.branches.map((b) => (
-                          <option key={b.id} value={b.id}>From: {b.name}</option>
+                          <option key={b.id} value={b.id}>
+                            From: {b.name}
+                          </option>
                         ))}
                       </select>
                       <select
@@ -1621,7 +1372,9 @@ function DocumentEditorInner() {
                         className="px-2 py-1.5 border border-slate-300 rounded-lg bg-white"
                       >
                         {editorState.branches.map((b) => (
-                          <option key={b.id} value={b.id}>Into: {b.name}</option>
+                          <option key={b.id} value={b.id}>
+                            Into: {b.name}
+                          </option>
                         ))}
                       </select>
                     </div>
@@ -1632,7 +1385,7 @@ function DocumentEditorInner() {
                 )}
 
                 <div className="space-y-1.5">
-                  <div className="font-semibold text-slate-700">Merge Requests</div>
+                  <div className="font-semibold text-slate-700">Reviews</div>
                   {mergeList.map((m) => (
                     <button
                       key={m.id}
@@ -1640,77 +1393,129 @@ function DocumentEditorInner() {
                         setSelectedMrId(m.id);
                         if (token) loadMrDetail(token, m.id);
                       }}
-                      className={`w-full flex items-center justify-between p-2.5 rounded-lg border text-left ${
-                        selectedMrId === m.id ? "border-slate-900 bg-slate-50" : "border-slate-200 bg-white"
+                      className={`w-full flex items-center justify-between p-2.5 rounded-lg border text-left transition ${
+                        selectedMrId === m.id
+                          ? "border-[#1c1c1d] bg-slate-50"
+                          : "border-slate-200 bg-white hover:bg-slate-50"
                       }`}
                     >
                       <span className="font-medium text-slate-900">
                         {m.source_branch_name} → {m.target_branch_name}
                       </span>
-                      <Badge
-                        tone={
-                          m.status === "merged" || m.status === "approved"
-                            ? "green"
-                            : "amber"
-                        }
-                      >
-                        {m.status}
-                      </Badge>
+                      <StatusPill status={m.status} />
                     </button>
                   ))}
                 </div>
 
                 {mrDetail && (
-                  <div className="p-3.5 rounded-lg border border-slate-300 bg-white space-y-3">
+                  <Card className="p-4 space-y-3">
                     <div className="flex items-center justify-between">
-                      <span className="font-semibold text-slate-900">
-                        {mrDetail.source_branch_name} → {mrDetail.target_branch_name}
-                      </span>
-                      <Badge tone={mrDetail.status === "merged" || mrDetail.status === "approved" ? "green" : "amber"}>
-                        {mrDetail.status}
-                      </Badge>
+                      <div>
+                        <div className="font-semibold text-slate-900">
+                          {mrDetail.source_branch_name} → {mrDetail.target_branch_name}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          Source {mrDetail.source_version_id.slice(0, 8)} • Target{" "}
+                          {mrDetail.target_version_id.slice(0, 8)}
+                        </div>
+                      </div>
+                      <StatusPill status={mrDetail.status} />
                     </div>
 
+                    <Stepper
+                      steps={["Compare", "Conflicts", "Preview", "Approval", "Merge"]}
+                      activeIndex={mergeStepIdx}
+                    />
+
                     {mrDetail.is_stale && mrDetail.status !== "merged" && (
-                      <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 space-y-1.5">
-                        <div>A branch changed after this preview. Refresh preview &amp; re-approve.</div>
-                        <Button variant="secondary" onClick={() => handleMrAction("refresh-preview")}>
-                          Refresh Preview
+                      <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-800 space-y-2">
+                        <div className="font-semibold">Approval outdated</div>
+                        <div className="text-[11px]">
+                          A branch changed after this preview was generated. Generate a new preview
+                          before approving or merging.
+                        </div>
+                        <Button
+                          variant="secondary"
+                          onClick={() => handleMrAction("refresh-preview")}
+                        >
+                          Generate new preview
                         </Button>
                       </div>
                     )}
 
+                    {/* 3-Column Conflict Cards */}
                     {mrDetail.conflicts.map((c) => (
-                      <div key={c.id} className="p-2.5 rounded-lg bg-amber-50/60 border border-amber-200 space-y-2">
+                      <div
+                        key={c.id}
+                        className="p-3 rounded-lg bg-amber-50/50 border border-amber-200 space-y-2"
+                      >
                         <div className="font-semibold text-amber-900">Conflict on clause</div>
-                        <div className="text-[11px] bg-white p-2 rounded border border-slate-200">
-                          <strong>{mrDetail.source_branch_name}:</strong> {c.source_text}
+                        <div className="grid grid-cols-1 gap-1.5 text-[11px]">
+                          <div className="p-2 rounded bg-white border border-slate-200">
+                            <span className="font-semibold text-slate-500">Base: </span>
+                            {c.base_text || "(new clause)"}
+                          </div>
+                          <div className="p-2 rounded bg-white border border-slate-300">
+                            <span className="font-semibold text-slate-800">
+                              {mrDetail.source_branch_name}:{" "}
+                            </span>
+                            {c.source_text}
+                          </div>
+                          <div className="p-2 rounded bg-white border border-emerald-200">
+                            <span className="font-semibold text-emerald-700">
+                              {mrDetail.target_branch_name}:{" "}
+                            </span>
+                            {c.target_text}
+                          </div>
                         </div>
-                        <div className="text-[11px] bg-white p-2 rounded border border-slate-200">
-                          <strong>{mrDetail.target_branch_name}:</strong> {c.target_text}
-                        </div>
+
                         {c.chosen_side ? (
                           <div className="text-[11px] text-emerald-800 font-medium">
                             Resolved ({c.chosen_side}): {c.resolution_reason}
                           </div>
                         ) : (
                           canEdit && (
-                            <div className="space-y-1.5">
+                            <div className="space-y-2 pt-1">
                               <Input
                                 type="text"
-                                placeholder="Reason for resolution..."
+                                placeholder="Required reason for resolution..."
                                 value={conflictReasons[c.id] ?? ""}
                                 onChange={(e) =>
                                   setConflictReasons((prev) => ({ ...prev, [c.id]: e.target.value }))
                                 }
                                 className="w-full text-xs"
                               />
-                              <div className="flex gap-2">
-                                <Button variant="secondary" onClick={() => handleResolveConflict(c.id, "source")}>
+                              <Input
+                                type="text"
+                                placeholder="Or type custom combined text..."
+                                value={customConflictText[c.id] ?? ""}
+                                onChange={(e) =>
+                                  setCustomConflictText((prev) => ({
+                                    ...prev,
+                                    [c.id]: e.target.value,
+                                  }))
+                                }
+                                className="w-full text-xs"
+                              />
+                              <div className="flex flex-wrap gap-1.5">
+                                <Button
+                                  variant="secondary"
+                                  onClick={() => handleResolveConflict(c.id, "source")}
+                                >
                                   Keep {mrDetail.source_branch_name}
                                 </Button>
-                                <Button variant="secondary" onClick={() => handleResolveConflict(c.id, "target")}>
+                                <Button
+                                  variant="secondary"
+                                  onClick={() => handleResolveConflict(c.id, "target")}
+                                >
                                   Keep {mrDetail.target_branch_name}
+                                </Button>
+                                <Button
+                                  variant="secondary"
+                                  disabled={!customConflictText[c.id]?.trim()}
+                                  onClick={() => handleResolveConflict(c.id, "custom")}
+                                >
+                                  Edit manually
                                 </Button>
                               </div>
                             </div>
@@ -1723,26 +1528,54 @@ function DocumentEditorInner() {
                       <div className="space-y-2 pt-2 border-t border-slate-200">
                         <Input
                           type="text"
-                          placeholder="Review / approval note..."
+                          placeholder="Review or approval note..."
                           value={reviewNote}
                           onChange={(e) => setReviewNote(e.target.value)}
                           className="w-full text-xs"
                         />
                         <div className="flex flex-wrap gap-2">
                           {canComment && (
-                            <Button variant="secondary" onClick={() => handleMrAction("request-changes")}>
-                              Request Changes
+                            <Button
+                              variant="secondary"
+                              disabled={busyMrAction !== null}
+                              onClick={() => handleMrAction("request-changes")}
+                            >
+                              Request changes
                             </Button>
                           )}
-                          {canApprove && (
+                          {canApprove ? (
                             <>
-                              <Button variant="primary" onClick={() => handleMrAction("approve")}>
-                                Approve (Partner)
+                              <Button
+                                variant="primary"
+                                disabled={busyMrAction !== null || mrDetail.is_stale}
+                                onClick={() => handleMrAction("approve")}
+                              >
+                                {busyMrAction === "approve" && (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                )}
+                                Approve
                               </Button>
-                              <Button variant="primary" onClick={() => handleMrAction("merge")}>
-                                Merge Approved
+                              <Button
+                                variant="primary"
+                                disabled={
+                                  busyMrAction !== null ||
+                                  mrDetail.status !== "approved" ||
+                                  mrDetail.is_stale
+                                }
+                                onClick={() => handleMrAction("merge")}
+                              >
+                                {busyMrAction === "merge" && (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                )}
+                                Merge approved
                               </Button>
                             </>
+                          ) : (
+                            <Tooltip text="Only a Partner with active case access can approve and merge.">
+                              <Button variant="secondary" disabled>
+                                Approve (Partner only)
+                              </Button>
+                            </Tooltip>
                           )}
                         </div>
                       </div>
@@ -1750,250 +1583,134 @@ function DocumentEditorInner() {
 
                     {mrDetail.approval_history.length > 0 && (
                       <div className="pt-2 border-t border-slate-200 space-y-1">
-                        <div className="font-semibold text-slate-700">Approval History</div>
+                        <div className="font-semibold text-slate-700">Approval history</div>
                         {mrDetail.approval_history.map((h) => (
-                          <div key={h.id} className="flex items-center justify-between text-[11px] text-slate-600">
-                            <span>{h.approved_by_name} ({h.combined_hash})</span>
-                            <Badge tone={h.status === "approved" ? "green" : "gray"}>{h.status}</Badge>
+                          <div
+                            key={h.id}
+                            className={`flex items-center justify-between text-[11px] ${
+                              h.status === "superseded" ? "text-slate-400" : "text-slate-700"
+                            }`}
+                          >
+                            <span>
+                              {h.approved_by_name} ({h.combined_hash})
+                            </span>
+                            <StatusPill status={h.status} />
                           </div>
                         ))}
                       </div>
                     )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {rightTab === "ai" && (
-              <div className="space-y-4 text-xs">
-                <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 border border-slate-200">
-                  <button
-                    type="button"
-                    onClick={() => setAiSubTab("rewrite")}
-                    className={`flex-1 py-1.5 rounded-md font-medium transition ${
-                      aiSubTab === "rewrite"
-                        ? "bg-white text-slate-900 shadow-xs"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    AI Rewrite ({aiRequests.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAiSubTab("context")}
-                    className={`flex-1 py-1.5 rounded-md font-medium transition ${
-                      aiSubTab === "context"
-                        ? "bg-white text-slate-900 shadow-xs"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    Case Context ({aiContext.length})
-                  </button>
-                </div>
-
-                {aiMsg && (
-                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-900">
-                    {aiMsg}
-                  </div>
-                )}
-
-                {aiSubTab === "rewrite" && (
-                  <>
-                    {canEdit && (
-                      <form onSubmit={handleAskAI} className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
-                        <div className="font-semibold text-slate-800">Selected-Text AI Rewrite</div>
-                        <div className="text-[11px] text-slate-500 bg-white p-2 rounded border border-slate-200">
-                          {selectedParaId
-                            ? `"${selectedParaText.slice(0, 110)}${selectedParaText.length > 110 ? "..." : ""}"`
-                            : "Click inside any paragraph in the left editor first."}
-                        </div>
-                        <Input
-                          type="text"
-                          value={aiInstruction}
-                          onChange={(e) => setAiInstruction(e.target.value)}
-                          className="w-full text-xs"
-                        />
-                        <div className="flex gap-2">
-                          <select
-                            value={aiMode}
-                            onChange={(e) => setAiMode(e.target.value as "normal" | "delayed" | "fail")}
-                            className="px-2 py-1.5 border border-slate-300 rounded-lg bg-white text-xs"
-                          >
-                            <option value="normal">Normal Demo Reply</option>
-                            <option value="delayed">Simulate Delayed Reply</option>
-                            <option value="fail">Simulate Failure</option>
-                          </select>
-                          <Button
-                            type="submit"
-                            variant="primary"
-                            disabled={!selectedParaId || !selectedParaText.trim()}
-                            className="flex-1"
-                          >
-                            Ask AI Rewrite
-                          </Button>
-                        </div>
-                      </form>
-                    )}
-
-                    <div className="space-y-2.5">
-                      {aiRequests.map((req) => (
-                        <div key={req.id} className="p-3.5 rounded-lg border border-slate-200 bg-white space-y-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-slate-800">
-                              Attempt #{req.attempt_number} • {req.progress}%
-                            </span>
-                            <Badge
-                              tone={
-                                req.status === "completed"
-                                  ? "green"
-                                  : req.status === "waiting_for_review"
-                                  ? "blue"
-                                  : req.status === "failed" || req.status === "stale"
-                                  ? "red"
-                                  : "amber"
-                              }
-                            >
-                              {req.status}
-                            </Badge>
-                          </div>
-
-                          <div className="text-[11px] text-slate-500">
-                            Sources: {req.source_refs.join(", ")}
-                          </div>
-
-                          <div className="p-2 rounded bg-slate-50 border border-slate-200 text-[11px]">
-                            <strong>Old:</strong> {req.selected_text}
-                          </div>
-                          {req.proposed_text && (
-                            <div className="p-2 rounded bg-emerald-50/70 border border-emerald-200 text-[11px]">
-                              <strong>Proposed:</strong> {req.proposed_text}
-                            </div>
-                          )}
-                          {req.error_message && (
-                            <div className="p-2 rounded bg-red-50 border border-red-200 text-[11px] text-red-700">
-                              {req.error_message}
-                            </div>
-                          )}
-
-                          {canEdit && (
-                            <div className="space-y-1.5 pt-1">
-                              {req.status === "waiting_for_review" && (
-                                <Input
-                                  type="text"
-                                  placeholder="Optional feedback..."
-                                  value={aiFeedback[req.id] ?? ""}
-                                  onChange={(e) =>
-                                    setAiFeedback((prev) => ({ ...prev, [req.id]: e.target.value }))
-                                  }
-                                  className="w-full text-xs"
-                                />
-                              )}
-                              <div className="flex flex-wrap gap-1.5">
-                                {req.status === "running" && (
-                                  <>
-                                    <Button variant="primary" onClick={() => handleAIAction(req, "deliver")}>
-                                      Deliver Reply
-                                    </Button>
-                                    <Button variant="secondary" onClick={() => handleAIAction(req, "cancel")}>
-                                      Cancel
-                                    </Button>
-                                  </>
-                                )}
-                                {(req.status === "failed" || req.status === "cancelled" || req.status === "running") && (
-                                  <Button variant="secondary" onClick={() => handleAIAction(req, "retry")}>
-                                    Retry
-                                  </Button>
-                                )}
-                                {req.status === "waiting_for_review" && (
-                                  <>
-                                    <Button variant="primary" onClick={() => handleAIAction(req, "accept")}>
-                                      Accept
-                                    </Button>
-                                    <Button variant="danger" onClick={() => handleAIAction(req, "reject")}>
-                                      Reject
-                                    </Button>
-                                  </>
-                                )}
-                                {req.status === "completed" && (
-                                  <Button variant="secondary" onClick={() => handleAIAction(req, "undo")}>
-                                    Undo AI Change
-                                  </Button>
-                                )}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                      {aiRequests.length === 0 && (
-                        <p className="text-center text-slate-400 py-6">
-                          No AI rewrite requests yet. Click a paragraph and ask AI above.
-                        </p>
-                      )}
-                    </div>
-                  </>
-                )}
-
-                {aiSubTab === "context" && (
-                  <div className="space-y-3">
-                    <p className="text-[11px] text-slate-500">
-                      Case-specific instructions sent to the AI service. Toggling or deleting context invalidates pending proposals.
-                    </p>
-                    {aiContext.map((ctx) => (
-                      <div key={ctx.id} className="p-3 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-medium text-slate-900">{ctx.source_name}</span>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => handleToggleContext(ctx)}
-                              className={`px-2 py-0.5 text-[10px] rounded-full border font-medium ${
-                                ctx.allow_ai_send
-                                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                                  : "bg-red-50 text-red-700 border-red-200"
-                              }`}
-                            >
-                              {ctx.allow_ai_send ? "AI Allowed" : "AI Blocked"}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteContext(ctx.id)}
-                              className="text-[11px] text-red-600 hover:underline"
-                            >
-                              Delete
-                            </button>
-                          </div>
-                        </div>
-                        <p className="text-[11px] text-slate-600">{ctx.content}</p>
-                      </div>
-                    ))}
-                    {canEdit && (
-                      <form onSubmit={handleAddContext} className="p-3 rounded-lg border border-slate-200 bg-white space-y-2">
-                        <div className="font-semibold text-slate-800">Add Case Context</div>
-                        <Input
-                          type="text"
-                          placeholder="Source (e.g. Client call 22 June)"
-                          value={newCtxSource}
-                          onChange={(e) => setNewCtxSource(e.target.value)}
-                          className="w-full text-xs"
-                        />
-                        <div className="flex gap-1.5">
-                          <Input
-                            type="text"
-                            placeholder="Case instruction..."
-                            value={newCtxContent}
-                            onChange={(e) => setNewCtxContent(e.target.value)}
-                            className="flex-1 text-xs"
-                          />
-                          <Button type="submit" variant="primary">Add</Button>
-                        </div>
-                      </form>
-                    )}
-                  </div>
+                  </Card>
                 )}
               </div>
             )}
           </div>
         </Card>
+      </div>
+
+      {/* Version History Drawer */}
+      <Drawer
+        open={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        title={`Version History — ${editorState.active_branch.name}`}
+      >
+        <div className="space-y-4">
+          {editorState.versions.map((v) => {
+            const isCurrent = v.id === editorState.active_version.id;
+            return (
+              <div
+                key={v.id}
+                className={`p-3 rounded-lg border text-xs space-y-2 ${
+                  isCurrent ? "border-[#1c1c1d] bg-slate-50" : "border-slate-200 bg-white"
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-900">v{v.version_number}</span>
+                  <Tooltip text={formatFullTime(v.created_at)}>
+                    <span className="text-[11px] text-slate-500">{relativeTime(v.created_at)}</span>
+                  </Tooltip>
+                </div>
+                <div className="text-slate-700">{v.change_note}</div>
+                <div className="text-[11px] text-slate-500">By {v.author_name}</div>
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      if (token) loadAll(token, editorState.active_branch.id, v.id);
+                      setHistoryOpen(false);
+                    }}
+                  >
+                    View
+                  </Button>
+                  {canEdit && (
+                    <Button variant="secondary" onClick={() => handleRestoreVersion(v.id)}>
+                      Restore as new
+                    </Button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </Drawer>
+
+      {/* Collapsible Demo Tools Drawer (Bottom-Right) */}
+      <div className="fixed bottom-4 right-4 z-40">
+        {demoOpen ? (
+          <Card className="w-72 p-3.5 shadow-lg border-slate-300 space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5 font-semibold text-slate-800">
+                <Wrench className="w-3.5 h-3.5 text-slate-700" />
+                Demo Tools <Badge tone="gray">Demo only</Badge>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDemoOpen(false)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                Hide
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between">
+              <span className="text-slate-600">Connection:</span>
+              <Button
+                variant={collab.isOfflineSimulated ? "danger" : "secondary"}
+                onClick={collab.toggleOffline}
+              >
+                {collab.isOfflineSimulated ? "Go Online" : "Go Offline"}
+              </Button>
+            </div>
+
+            {collab.lastLatencyMs !== null && (
+              <div className="flex items-center justify-between text-slate-600">
+                <span>Last sync latency:</span>
+                <span className="font-mono">{collab.lastLatencyMs} ms</span>
+              </div>
+            )}
+
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-slate-600">AI Demo Mode:</label>
+              <select
+                value={aiMode}
+                onChange={(e) => setAiMode(e.target.value as "normal" | "delayed" | "fail")}
+                className="w-full px-2 py-1.5 border border-slate-300 rounded-lg bg-white text-xs"
+              >
+                <option value="normal">Normal Demo Reply</option>
+                <option value="delayed">Simulate Delayed Reply</option>
+                <option value="fail">Simulate Failure</option>
+              </select>
+            </div>
+          </Card>
+        ) : (
+          <Button
+            variant="secondary"
+            className="shadow-md"
+            onClick={() => setDemoOpen(true)}
+          >
+            <Wrench className="w-3.5 h-3.5 text-slate-700" />
+            Demo tools
+          </Button>
+        )}
       </div>
     </div>
   );
