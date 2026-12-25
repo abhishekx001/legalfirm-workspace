@@ -97,7 +97,7 @@ npm run build
 
 - **Database Choice (PostgreSQL):** Chosen for ACID transactions in Task 04 atomic merges (preventing partial merges on crash) and strict relational permission checks.
 - **Real-Time Collaboration (Yjs + `pycrdt` + `y-indexeddb`):** Chosen so concurrent/offline edits converge deterministically without silent data loss, while FastAPI re-checks active `CaseMembership` on every WebSocket connect and update.
-- **Sync Latency Measurement:** Measured between User A's `yjs_update` send timestamp (`sent_at_ms`) and User B's browser receipt (`Sync: X ms` displayed in the editor header). On local loopback (`localhost`), typical sync latency is **10–45 ms** for persisted Yjs updates and **<5 ms** for in-memory cursor awareness.
+- **Sync Latency Measurement:** Measured between User A's `yjs_update` send timestamp (`sent_at_ms`) and User B's browser receipt (`Last sync latency: X ms` displayed in the Demo tools drawer). On local loopback (`localhost`), typical sync latency is **10–45 ms** for persisted Yjs updates and **<5 ms** for in-memory cursor awareness.
 - **Demo AI Mode:** Uses prepared replies and failure/delay simulation from `sample_data/ai_cases.json` (`DEMO_AI_MODE=true`); no external LLM or API keys are required.
 - **Known Limitations:**
   - Removing a user's access blocks all future reads, edits, previews, downloads, and WebSocket syncs, but cannot erase a file the user already downloaded to their local disk.
