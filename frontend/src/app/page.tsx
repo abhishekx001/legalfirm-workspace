@@ -882,75 +882,116 @@ export default function WorkspacePage() {
                       </div>
 
                       <div className="divide-y divide-slate-100">
-                        {displayedDocs.map((doc) => {
-                          const ext =
-                            doc.original_filename.split(".").pop()?.toUpperCase() || "FILE";
-                          const isDocx = ext === "DOCX";
-                          return (
-                            <div
-                              key={doc.id}
-                              className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50/70 transition"
-                            >
-                              <div className="flex items-center gap-3 min-w-0">
-                                <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
-                                  <FileText className="w-4 h-4" />
-                                </div>
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-2">
-                                    <span className="font-medium text-sm text-slate-900 truncate">
-                                      {doc.title}
-                                    </span>
-                                    <Badge tone="gray">v{doc.source_revision}</Badge>
-                                    {doc.is_archived && <Badge tone="amber">Older version</Badge>}
-                                  </div>
-                                  <div className="text-xs text-slate-500">
-                                    {ext} • {(doc.file_size / 1024).toFixed(1)} KB •{" "}
-                                    <Tooltip text={formatFullTime(doc.created_at)}>
-                                      <span>{relativeTime(doc.created_at)}</span>
-                                    </Tooltip>
-                                  </div>
-                                </div>
-                              </div>
-
-                              <div className="flex items-center gap-2">
-                                {isDocx ? (
-                                  <Link
-                                    href={`/editor/${doc.id}`}
-                                    className="inline-flex items-center px-3 py-1.5 text-xs font-medium bg-[#1c1c1d] text-white rounded-lg hover:bg-[#2a2a2c] transition"
-                                  >
-                                    Open
-                                  </Link>
-                                ) : (
-                                  <Button variant="primary" onClick={() => handlePreview(doc)}>
-                                    Preview
-                                  </Button>
-                                )}
-                                <DropdownMenu
-                                  items={[
-                                    { label: "Preview", onClick: () => handlePreview(doc) },
-                                    { label: "Download", onClick: () => handleDownload(doc) },
-                                    {
-                                      label: "Rename",
-                                      disabled: !canEdit,
-                                      onClick: () => {
-                                        setRenameTarget(doc);
-                                        setRenameValue(doc.title);
-                                      },
-                                    },
-                                    {
-                                      label: "Move to folder",
-                                      disabled: !canEdit,
-                                      onClick: () => {
-                                        setMoveTarget(doc);
-                                        setMoveFolderId(doc.folder_id || "");
-                                      },
-                                    },
-                                  ]}
-                                />
-                              </div>
-                            </div>
+                        {(() => {
+                          const editableDocs = displayedDocs.filter(
+                            (d) =>
+                              (d.original_filename.split(".").pop()?.toUpperCase() || "") === "DOCX"
                           );
-                        })}
+                          const readOnlyDocs = displayedDocs.filter(
+                            (d) =>
+                              (d.original_filename.split(".").pop()?.toUpperCase() || "") !== "DOCX"
+                          );
+
+                          const renderDocRow = (doc: DocumentItem, isDocx: boolean) => {
+                            const ext =
+                              doc.original_filename.split(".").pop()?.toUpperCase() || "FILE";
+                            return (
+                              <div
+                                key={doc.id}
+                                className="px-4 py-3 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50/70 transition"
+                              >
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
+                                    <FileText className="w-4 h-4" />
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-2">
+                                      <span className="font-medium text-sm text-slate-900 truncate">
+                                        {doc.title}
+                                      </span>
+                                      <Badge tone="gray">v{doc.source_revision}</Badge>
+                                      {doc.is_archived && <Badge tone="amber">Older version</Badge>}
+                                    </div>
+                                    <div className="text-xs text-slate-500">
+                                      {ext} • {(doc.file_size / 1024).toFixed(1)} KB •{" "}
+                                      <Tooltip text={formatFullTime(doc.created_at)}>
+                                        <span>{relativeTime(doc.created_at)}</span>
+                                      </Tooltip>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-2">
+                                  {isDocx ? (
+                                    <Link
+                                      href={`/editor/${doc.id}`}
+                                      className="inline-flex items-center px-3 py-1.5 text-xs font-medium bg-[#1c1c1d] text-white rounded-lg hover:bg-[#2a2a2c] transition"
+                                    >
+                                      Open
+                                    </Link>
+                                  ) : (
+                                    <Button variant="primary" onClick={() => handlePreview(doc)}>
+                                      Preview
+                                    </Button>
+                                  )}
+                                  <DropdownMenu
+                                    items={[
+                                      { label: "Preview", onClick: () => handlePreview(doc) },
+                                      { label: "Download", onClick: () => handleDownload(doc) },
+                                      {
+                                        label: "Rename",
+                                        disabled: !canEdit,
+                                        onClick: () => {
+                                          setRenameTarget(doc);
+                                          setRenameValue(doc.title);
+                                        },
+                                      },
+                                      {
+                                        label: "Move to folder",
+                                        disabled: !canEdit,
+                                        onClick: () => {
+                                          setMoveTarget(doc);
+                                          setMoveFolderId(doc.folder_id || "");
+                                        },
+                                      },
+                                    ]}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          };
+
+                          return (
+                            <>
+                              {editableDocs.length > 0 && (
+                                <div>
+                                  <div className="px-4 py-2 bg-slate-50/70 border-b border-slate-100 flex items-center justify-between">
+                                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                                      Editable Drafts (.docx)
+                                    </span>
+                                    <Badge tone="gray">{editableDocs.length}</Badge>
+                                  </div>
+                                  <div className="divide-y divide-slate-100">
+                                    {editableDocs.map((doc) => renderDocRow(doc, true))}
+                                  </div>
+                                </div>
+                              )}
+                              {readOnlyDocs.length > 0 && (
+                                <div>
+                                  <div className="px-4 py-2 bg-slate-50/70 border-b border-slate-100 flex items-center justify-between">
+                                    <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                                      Reference &amp; Source Files (Read-only)
+                                    </span>
+                                    <Badge tone="gray">{readOnlyDocs.length}</Badge>
+                                  </div>
+                                  <div className="divide-y divide-slate-100">
+                                    {readOnlyDocs.map((doc) => renderDocRow(doc, false))}
+                                  </div>
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
                         {displayedDocs.length === 0 && (
                           <div className="p-4">
                             <EmptyState

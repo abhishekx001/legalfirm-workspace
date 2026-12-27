@@ -2,15 +2,18 @@
 
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import {
   AlertTriangle,
   ArrowLeft,
   ChevronDown,
   ChevronUp,
+  Columns,
   GitBranch,
   History,
   Loader2,
+  LogOut,
+  Maximize2,
   RotateCcw,
   Sparkles,
   Wrench,
@@ -27,6 +30,7 @@ import {
   DropdownMenu,
   EmptyState,
   Input,
+  RoleBadge,
   Skeleton,
   SourceChip,
   StatusPill,
@@ -161,6 +165,7 @@ interface AIRequestItem {
 
 function DocumentEditorInner() {
   const params = useParams<{ docId: string }>();
+  const router = useRouter();
   const docId = params.docId;
 
   const [token, setToken] = useState<string | null>(null);
@@ -169,12 +174,14 @@ function DocumentEditorInner() {
   const [caseOverview, setCaseOverview] = useState<CaseOverview | null>(null);
   const [findings, setFindings] = useState<ReviewFindingItem[]>([]);
 
-  const [rightTab, setRightTab] = useState<"source" | "comments" | "review" | "ai" | "merge">("source");
+  const [rightTab, setRightTab] = useState<"source" | "comments" | "review" | "ai" | "merge">("comments");
   const [selectedBranchId, setSelectedBranchId] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [demoOpen, setDemoOpen] = useState(false);
+  const [fullView, setFullView] = useState(false);
+  const [profileMenuOpen, setProfileMenuOpen] = useState(false);
 
-  const [sourceDocId, setSourceDocId] = useState<string>("SRC-TERMS-v1");
+  const [sourceDocId, setSourceDocId] = useState<string>("");
   const [sourcePreview, setSourcePreview] = useState<{ blobUrl: string | null; text: string | null } | null>(null);
 
   const [selectedParaId, setSelectedParaId] = useState<string | null>(null);
@@ -250,9 +257,8 @@ function DocumentEditorInner() {
         });
       }
 
-      if (ov.documents.length > 0 && !ov.documents.some((d) => d.id === sourceDocId)) {
-        const fallback = ov.documents.find((d) => d.id !== docId) || ov.documents[0];
-        setSourceDocId(fallback.id);
+      if (sourceDocId && ov.documents.length > 0 && !ov.documents.some((d) => d.id === sourceDocId)) {
+        setSourceDocId("");
       }
     },
     [docId, sourceDocId]
@@ -689,6 +695,12 @@ function DocumentEditorInner() {
   const canApprove = caseOverview?.case.permissions.includes("approve") ?? false;
   const canBranch = caseOverview?.case.permissions.includes("branch") ?? false;
 
+  function handleSignOut() {
+    window.sessionStorage.removeItem("vaidh_token");
+    window.sessionStorage.removeItem("vaidh_user");
+    router.push("/");
+  }
+
   const syncLabel =
     collab.syncStatus === "revoked"
       ? "Access removed"
@@ -697,6 +709,8 @@ function DocumentEditorInner() {
       : collab.syncStatus === "saving"
       ? "Saving..."
       : "All changes saved";
+
+  const otherPeers = collab.peers.filter((p) => p.user_id !== currentUser?.id);
 
   const mergeStepIdx = !mrDetail
     ? 0
@@ -709,25 +723,24 @@ function DocumentEditorInner() {
     : 3;
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
-      {/* Slim White Header */}
-      <header className="h-14 bg-white border-b border-slate-200 px-5 flex items-center justify-between gap-4 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <Link
-            href="/"
-            aria-label="Back to workspace"
-            className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-          >
-            <ArrowLeft className="w-4 h-4" />
-          </Link>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h1 className="font-semibold text-sm text-slate-900 truncate">
-                {editorState.document.title}
-              </h1>
-              <Badge tone="gray">v{editorState.active_version.version_number}</Badge>
-            </div>
-          </div>
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+      {/* Slim Header */}
+      <header className="h-14 bg-white border-b border-slate-200 px-4 flex items-center justify-between gap-3 shrink-0">
+        {/* Left: Back arrow, Doc name, Branch dropdown, Source list right after Branch, Sync pill */}
+        <div className="flex items-center gap-2.5 min-w-0">
+          <Tooltip text="Back to dashboard">
+            <Link
+              href="/"
+              aria-label="Back to workspace"
+              className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </Link>
+          </Tooltip>
+
+          <h1 className="font-semibold text-sm text-slate-900 truncate max-w-[180px] sm:max-w-[240px]">
+            {editorState.document.title}
+          </h1>
 
           <select
             aria-label="Switch branch"
@@ -742,29 +755,124 @@ function DocumentEditorInner() {
             ))}
           </select>
 
+          {/* Source list item right after branch */}
+          <select
+            aria-label="Open source file"
+            value={sourceDocId}
+            onChange={(e) => {
+              const id = e.target.value;
+              setSourceDocId(id);
+              if (id) {
+                setRightTab("source");
+                setFullView(false);
+              }
+            }}
+            className="hidden md:block px-2.5 py-1 text-xs border border-slate-300 rounded-lg bg-slate-50 text-slate-700 max-w-[180px]"
+          >
+            <option value="">Sources...</option>
+            {caseOverview?.documents.map((d: DocumentItem) => (
+              <option key={d.id} value={d.id}>
+                {d.title} (v{d.source_revision})
+              </option>
+            ))}
+          </select>
+
           <StatusPill status={collab.syncStatus} label={syncLabel} />
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
-          {/* Presence Avatars */}
-          <div className="hidden sm:flex items-center -space-x-1.5">
-            {collab.peers.map((p) => (
-              <Tooltip key={p.user_id} text={p.name}>
-                <span
-                  className={`w-7 h-7 rounded-full border-2 border-white text-white text-[10px] font-semibold flex items-center justify-center ${avatarColor(
-                    p.user_id
-                  )}`}
-                >
-                  {getInitials(p.name)}
-                </span>
-              </Tooltip>
-            ))}
-          </div>
+        {/* Right: Other online peers, Full/Split toggle, History, Profile (Name + Email + Role), ... menu */}
+        <div className="flex items-center gap-2 shrink-0">
+          {otherPeers.length > 0 && (
+            <div className="hidden sm:flex items-center -space-x-1.5 mr-1">
+              {otherPeers.slice(0, 3).map((p) => (
+                <Tooltip key={p.user_id} text={`${p.name} (online)`}>
+                  <span
+                    className={`w-7 h-7 rounded-full border-2 border-white text-white text-[10px] font-semibold flex items-center justify-center ${avatarColor(
+                      p.user_id
+                    )}`}
+                  >
+                    {getInitials(p.name)}
+                  </span>
+                </Tooltip>
+              ))}
+            </div>
+          )}
+
+          <Tooltip text={fullView ? "Split screen view" : "Full-view editor"}>
+            <button
+              type="button"
+              aria-label={fullView ? "Switch to split view" : "Switch to full view"}
+              onClick={() => setFullView((v) => !v)}
+              className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+            >
+              {fullView ? <Columns className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+            </button>
+          </Tooltip>
 
           <Button variant="secondary" onClick={() => setHistoryOpen(true)}>
             <History className="w-3.5 h-3.5" />
-            History ({editorState.versions.length})
+            <span className="hidden sm:inline">History</span> ({editorState.versions.length})
           </Button>
+
+          {/* Profile with Name, Email & Role */}
+          {currentUser && (
+            <div className="relative">
+              <button
+                type="button"
+                aria-label="User profile"
+                onClick={() => setProfileMenuOpen((v) => !v)}
+                className="flex items-center gap-2 px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50"
+              >
+                <span
+                  className={`w-6 h-6 rounded-full text-white text-[10px] font-semibold flex items-center justify-center ${avatarColor(
+                    currentUser.id
+                  )}`}
+                >
+                  {getInitials(currentUser.name)}
+                </span>
+                <div className="hidden xl:flex flex-col items-start text-left leading-tight">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-semibold text-slate-900">
+                      {currentUser.name}
+                    </span>
+                    <RoleBadge role={caseOverview?.case.my_role || currentUser.firm_role} />
+                  </div>
+                  <span className="text-[10px] text-slate-400">
+                    {currentUser.email}
+                  </span>
+                </div>
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+              </button>
+
+              {profileMenuOpen && (
+                <div className="absolute right-0 mt-1.5 w-60 bg-white border border-slate-200 rounded-lg shadow-lg z-50 p-3 space-y-2 text-xs">
+                  <div className="pb-2 border-b border-slate-100 space-y-0.5">
+                    <div className="font-semibold text-slate-900">
+                      {currentUser.name}
+                    </div>
+                    <div className="text-slate-500">{currentUser.email}</div>
+                    <div className="pt-1">
+                      <RoleBadge role={caseOverview?.case.my_role || currentUser.firm_role} />
+                    </div>
+                  </div>
+                  <Link
+                    href="/"
+                    onClick={() => setProfileMenuOpen(false)}
+                    className="flex items-center gap-2 w-full px-2 py-1.5 rounded-md text-slate-700 hover:bg-slate-100"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" /> Back to dashboard
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={handleSignOut}
+                    className="flex items-center gap-2 w-full px-2 py-1.5 rounded-md text-red-600 hover:bg-red-50 text-left"
+                  >
+                    <LogOut className="w-3.5 h-3.5" /> Sign out
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           <DropdownMenu
             items={[
@@ -773,6 +881,10 @@ function DocumentEditorInner() {
                 label: "Restore this version as new",
                 disabled: !canEdit,
                 onClick: () => handleRestoreVersion(),
+              },
+              {
+                label: demoOpen ? "Hide Demo tools" : "Demo tools",
+                onClick: () => setDemoOpen((v) => !v),
               },
               {
                 label: "Delete active branch",
@@ -785,15 +897,16 @@ function DocumentEditorInner() {
         </div>
       </header>
 
-      {/* Split Workspace */}
-      <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5 p-5 min-h-0">
+      {/* Split / Full-View Workspace */}
+      <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5 p-4 min-h-0">
         {/* Left: Collaborative Editor */}
-        <div className="lg:col-span-7 min-h-[640px]">
+        <div className={fullView ? "lg:col-span-12 h-[calc(100vh-5.5rem)]" : "lg:col-span-7 h-[calc(100vh-5.5rem)]"}>
           <TipTapEditor
             ydoc={collab.ydoc}
             readyForSeed={collab.readyForSeed}
             contentJson={editorState.active_version.content_json}
             editable={canEdit}
+            canComment={canComment}
             peers={collab.peers}
             remoteCursors={collab.remoteCursors}
             onRegisterCursorListener={collab.registerCursorListener}
@@ -806,11 +919,22 @@ function DocumentEditorInner() {
               setSelectedParaId(pid);
               setSelectedParaText(txt);
             }}
+            branchName={editorState.active_branch.name}
+            versionNumber={editorState.active_version.version_number}
+            onOpenCommentsTab={() => {
+              setFullView(false);
+              setRightTab("comments");
+            }}
+            onOpenAiTab={() => {
+              setFullView(false);
+              setRightTab("ai");
+            }}
           />
         </div>
 
-        {/* Right Panel */}
-        <Card className="lg:col-span-5 flex flex-col overflow-hidden min-h-[640px]">
+        {/* Right Panel (hidden in Full-View mode) */}
+        {!fullView && (
+        <Card className="lg:col-span-5 flex flex-col overflow-hidden h-[calc(100vh-5.5rem)]">
           <div className="px-3 pt-1 bg-white">
             <Tabs
               value={rightTab}
@@ -819,11 +943,11 @@ function DocumentEditorInner() {
                 if (id === "merge" && token) loadAll(token, selectedBranchId);
               }}
               items={[
-                { id: "source", label: "Source" },
                 { id: "comments", label: "Comments", count: editorState.comments.length },
                 { id: "review", label: "Key terms", count: findings.length },
                 { id: "ai", label: "AI", count: aiRequests.length },
                 { id: "merge", label: "Branches", count: mergeList.length },
+                { id: "source", label: "Source" },
               ]}
             />
           </div>
@@ -832,22 +956,39 @@ function DocumentEditorInner() {
             {/* SOURCE TAB */}
             {rightTab === "source" && (
               <div className="space-y-3 h-full flex flex-col">
-                <select
-                  value={sourceDocId}
-                  onChange={(e) => setSourceDocId(e.target.value)}
-                  className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
-                >
-                  {caseOverview?.documents.map((d: DocumentItem) => (
-                    <option key={d.id} value={d.id}>
-                      {d.title} {d.is_archived ? "(Older version)" : ""}
-                    </option>
-                  ))}
-                </select>
-                <div className="flex-1 border border-slate-200 rounded-lg overflow-hidden bg-slate-50 p-3 flex flex-col gap-2">
-                  {sourcePreview?.blobUrl ? (
-                    <>
-                      <div className="flex items-center justify-between px-2.5 py-1.5 bg-white rounded-md border border-slate-200 text-[11px] text-slate-600">
-                        <span>PDF Source View</span>
+                {!sourceDocId ? (
+                  <div className="space-y-2">
+                    <p className="text-xs text-slate-500">
+                      Select a case file below to view its original content.
+                    </p>
+                    <div className="space-y-1.5">
+                      {caseOverview?.documents.map((d: DocumentItem) => (
+                        <button
+                          key={d.id}
+                          type="button"
+                          onClick={() => setSourceDocId(d.id)}
+                          className="w-full text-left px-3 py-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 flex items-center justify-between gap-2 text-xs transition"
+                        >
+                          <span className="font-medium text-slate-900 truncate">{d.title}</span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {d.is_archived && <Badge tone="amber">Older version</Badge>}
+                            <Badge tone="gray">v{d.source_revision}</Badge>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex-1 border border-slate-200 rounded-lg overflow-hidden bg-slate-50 p-3 flex flex-col gap-2">
+                    <div className="flex items-center justify-between px-2.5 py-1.5 bg-white rounded-md border border-slate-200 text-[11px] text-slate-600">
+                      <button
+                        type="button"
+                        onClick={() => setSourceDocId("")}
+                        className="text-slate-700 font-medium hover:underline"
+                      >
+                        ← All sources
+                      </button>
+                      {sourcePreview?.blobUrl && (
                         <a
                           href={sourcePreview.blobUrl}
                           target="_blank"
@@ -856,20 +997,22 @@ function DocumentEditorInner() {
                         >
                           Pop out ↗
                         </a>
-                      </div>
+                      )}
+                    </div>
+                    {sourcePreview?.blobUrl ? (
                       <iframe
                         src={`${sourcePreview.blobUrl}#toolbar=0&navpanes=0&view=FitH`}
                         className="w-full h-[520px] border border-slate-200 rounded-md bg-white"
                       />
-                    </>
-                  ) : (
-                    <div className="bg-white rounded-md border border-slate-200 p-4 h-full overflow-y-auto">
-                      <pre className="whitespace-pre-wrap text-xs text-slate-800 doc-serif leading-relaxed">
-                        {sourcePreview?.text || "Select a source document to view."}
-                      </pre>
-                    </div>
-                  )}
-                </div>
+                    ) : (
+                      <div className="bg-white rounded-md border border-slate-200 p-4 h-full overflow-y-auto">
+                        <pre className="whitespace-pre-wrap text-xs text-slate-800 doc-serif leading-relaxed">
+                          {sourcePreview?.text || "Loading source..."}
+                        </pre>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
@@ -1693,6 +1836,7 @@ function DocumentEditorInner() {
             )}
           </div>
         </Card>
+        )}
       </div>
 
       {/* Version History Drawer */}

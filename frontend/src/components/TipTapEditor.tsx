@@ -12,14 +12,14 @@ import {
   ArrowUp,
   Bold,
   Copy,
-  Heading1,
-  Heading2,
   Italic,
   List,
   ListOrdered,
+  MessageSquarePlus,
   Save,
-  WifiOff,
   ShieldAlert,
+  Sparkles,
+  WifiOff,
 } from "lucide-react";
 import { toast } from "sonner";
 import * as Y from "yjs";
@@ -119,6 +119,7 @@ interface TipTapEditorProps {
   readyForSeed: boolean;
   contentJson: Record<string, unknown>;
   editable: boolean;
+  canComment?: boolean;
   peers: PeerInfo[];
   remoteCursors: Record<string, RemoteCursor>;
   onRegisterCursorListener?: (fn: ((cursors: Record<string, RemoteCursor>) => void) | null) => void;
@@ -128,6 +129,10 @@ interface TipTapEditorProps {
   revokedDetail: string | null;
   onSaveVersion: (json: Record<string, unknown>, note: string) => Promise<void>;
   onSelectParagraph: (paraId: string | null, text: string) => void;
+  branchName?: string;
+  versionNumber?: number;
+  onOpenCommentsTab?: () => void;
+  onOpenAiTab?: () => void;
 }
 
 export default function TipTapEditor({
@@ -135,6 +140,7 @@ export default function TipTapEditor({
   readyForSeed,
   contentJson,
   editable,
+  canComment = true,
   remoteCursors,
   onRegisterCursorListener,
   onSendAwareness,
@@ -143,16 +149,28 @@ export default function TipTapEditor({
   revokedDetail,
   onSaveVersion,
   onSelectParagraph,
+  branchName = "main",
+  versionNumber = 1,
+  onOpenCommentsTab,
+  onOpenAiTab,
 }: TipTapEditorProps) {
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [changeNote, setChangeNote] = useState("");
   const [savingVersion, setSavingVersion] = useState(false);
+  const [wordCount, setWordCount] = useState(0);
+
+  const canEditDoc = editable && !revokedDetail;
+  const editDisabledReason = revokedDetail
+    ? "Your access was removed"
+    : !editable
+    ? "Reviewers can comment but not edit"
+    : "";
 
   const editor = useEditor(
     {
       immediatelyRender: false,
-      editable: editable && !revokedDetail,
+      editable: canEditDoc,
       extensions: ydoc
         ? [
             StarterKit.configure({ history: false }),
@@ -163,6 +181,8 @@ export default function TipTapEditor({
         : [StarterKit, ParaIdExtension],
       content: ydoc ? undefined : contentJson,
       onUpdate: ({ editor: ed }) => {
+        const text = ed.getText().trim();
+        setWordCount(text ? text.split(/\s+/).length : 0);
         const { from, to } = ed.state.selection;
         onSendAwareness(from, to, true);
         if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
@@ -190,23 +210,29 @@ export default function TipTapEditor({
     [ydoc]
   );
 
+  useEffect(() => {
+    if (!editor) return;
+    const text = editor.getText().trim();
+    setWordCount(text ? text.split(/\s+/).length : 0);
+  }, [editor, contentJson]);
+
   // Ctrl+S opens Save Version dialog
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && editable && !revokedDetail) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s" && canEditDoc) {
         e.preventDefault();
         setSaveDialogOpen(true);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [editable, revokedDetail]);
+  }, [canEditDoc]);
 
   useEffect(() => {
     if (editor) {
-      editor.setEditable(editable && !revokedDetail);
+      editor.setEditable(canEditDoc);
     }
-  }, [editor, editable, revokedDetail]);
+  }, [editor, canEditDoc]);
 
   useEffect(() => {
     if (!editor || !ydoc || !readyForSeed || !contentJson) return;
@@ -271,7 +297,7 @@ export default function TipTapEditor({
 
   if (!editor) {
     return (
-      <div className="p-6 bg-white rounded-lg border border-slate-200 space-y-3">
+      <div className="p-6 bg-white rounded-lg border border-slate-200 space-y-3 h-full">
         <div className="h-4 w-48 bg-slate-200 rounded animate-pulse" />
         <div className="h-3 w-full bg-slate-100 rounded animate-pulse" />
         <div className="h-3 w-5/6 bg-slate-100 rounded animate-pulse" />
@@ -279,126 +305,172 @@ export default function TipTapEditor({
     );
   }
 
-  const iconBtn = (active: boolean) =>
-    `p-1.5 rounded-md border transition focus:outline-none focus:ring-2 focus:ring-slate-400/20 ${
-      active
+  const currentStyleValue = editor.isActive("heading", { level: 1 })
+    ? "h1"
+    : editor.isActive("heading", { level: 2 })
+    ? "h2"
+    : "p";
+
+  const iconBtn = (active: boolean, disabled = false) =>
+    `p-1.5 rounded-md border transition duration-150 focus:outline-none focus:ring-2 focus:ring-slate-400/30 ${
+      disabled
+        ? "opacity-40 cursor-not-allowed text-slate-400 border-transparent"
+        : active
         ? "bg-[#1c1c1d] text-white border-[#1c1c1d]"
-        : "bg-white text-slate-600 border-transparent hover:bg-slate-100 hover:text-slate-900"
+        : "bg-transparent text-slate-600 border-transparent hover:bg-slate-100 hover:text-slate-900"
     }`;
 
   return (
     <div className="flex flex-col h-full bg-white rounded-lg border border-slate-200 shadow-xs overflow-hidden">
-      {/* Toolbar */}
-      <div className="px-4 py-2 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
+      {/* Word-Style Toolbar */}
+      <div className="px-3 py-2 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1">
-          <Tooltip text="Heading 1">
-            <button
-              type="button"
-              aria-label="Heading 1"
-              disabled={!editable || !!revokedDetail}
-              onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
-              className={iconBtn(editor.isActive("heading", { level: 1 }))}
+          <Tooltip text={canEditDoc ? "Text style" : editDisabledReason}>
+            <select
+              aria-label="Text style"
+              disabled={!canEditDoc}
+              value={currentStyleValue}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v === "h1") editor.chain().focus().toggleHeading({ level: 1 }).run();
+                else if (v === "h2") editor.chain().focus().toggleHeading({ level: 2 }).run();
+                else editor.chain().focus().setParagraph().run();
+              }}
+              className="px-2 py-1 text-xs rounded-md border border-slate-200 bg-white text-slate-800 disabled:opacity-45 focus:outline-none focus:ring-2 focus:ring-slate-400/30"
             >
-              <Heading1 className="w-4 h-4" />
-            </button>
+              <option value="p">Normal</option>
+              <option value="h1">Heading 1</option>
+              <option value="h2">Heading 2</option>
+            </select>
           </Tooltip>
-          <Tooltip text="Heading 2">
-            <button
-              type="button"
-              aria-label="Heading 2"
-              disabled={!editable || !!revokedDetail}
-              onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
-              className={iconBtn(editor.isActive("heading", { level: 2 }))}
-            >
-              <Heading2 className="w-4 h-4" />
-            </button>
-          </Tooltip>
-          <Tooltip text="Bold">
+
+          <span className="mx-1 h-4 w-px bg-slate-200" />
+
+          <Tooltip text={canEditDoc ? "Bold (Ctrl+B)" : editDisabledReason}>
             <button
               type="button"
               aria-label="Bold"
-              disabled={!editable || !!revokedDetail}
+              disabled={!canEditDoc}
               onClick={() => editor.chain().focus().toggleBold().run()}
-              className={iconBtn(editor.isActive("bold"))}
+              className={iconBtn(editor.isActive("bold"), !canEditDoc)}
             >
               <Bold className="w-4 h-4" />
             </button>
           </Tooltip>
-          <Tooltip text="Italic">
+          <Tooltip text={canEditDoc ? "Italic (Ctrl+I)" : editDisabledReason}>
             <button
               type="button"
               aria-label="Italic"
-              disabled={!editable || !!revokedDetail}
+              disabled={!canEditDoc}
               onClick={() => editor.chain().focus().toggleItalic().run()}
-              className={iconBtn(editor.isActive("italic"))}
+              className={iconBtn(editor.isActive("italic"), !canEditDoc)}
             >
               <Italic className="w-4 h-4" />
             </button>
           </Tooltip>
-          <Tooltip text="Bullet list">
+
+          <span className="mx-1 h-4 w-px bg-slate-200 dark:bg-[#3a3a3a]" />
+
+          <Tooltip text={canEditDoc ? "Bullet list" : editDisabledReason}>
             <button
               type="button"
               aria-label="Bullet list"
-              disabled={!editable || !!revokedDetail}
+              disabled={!canEditDoc}
               onClick={() => editor.chain().focus().toggleBulletList().run()}
-              className={iconBtn(editor.isActive("bulletList"))}
+              className={iconBtn(editor.isActive("bulletList"), !canEditDoc)}
             >
               <List className="w-4 h-4" />
             </button>
           </Tooltip>
-          <Tooltip text="Numbered list">
+          <Tooltip text={canEditDoc ? "Numbered list" : editDisabledReason}>
             <button
               type="button"
               aria-label="Numbered list"
-              disabled={!editable || !!revokedDetail}
+              disabled={!canEditDoc}
               onClick={() => editor.chain().focus().toggleOrderedList().run()}
-              className={iconBtn(editor.isActive("orderedList"))}
+              className={iconBtn(editor.isActive("orderedList"), !canEditDoc)}
             >
               <ListOrdered className="w-4 h-4" />
             </button>
           </Tooltip>
 
-          <span className="mx-1.5 h-4 w-px bg-slate-200" />
+          <span className="mx-1 h-4 w-px bg-slate-200 dark:bg-[#3a3a3a]" />
 
-          <Tooltip text="Move selected clause up (preserves comments)">
+          <Tooltip text={canEditDoc ? "Move clause up" : editDisabledReason}>
             <button
               type="button"
-              disabled={!editable || !!revokedDetail}
+              aria-label="Move clause up"
+              disabled={!canEditDoc}
               onClick={() => moveCurrentParagraph(-1)}
-              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+              className={iconBtn(false, !canEditDoc)}
             >
-              <ArrowUp className="w-3.5 h-3.5" /> Move clause up
+              <ArrowUp className="w-4 h-4" />
             </button>
           </Tooltip>
-          <Tooltip text="Move selected clause down (preserves comments)">
+          <Tooltip text={canEditDoc ? "Move clause down" : editDisabledReason}>
             <button
               type="button"
-              disabled={!editable || !!revokedDetail}
+              aria-label="Move clause down"
+              disabled={!canEditDoc}
               onClick={() => moveCurrentParagraph(1)}
-              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md text-slate-600 hover:bg-slate-100 hover:text-slate-900"
+              className={iconBtn(false, !canEditDoc)}
             >
-              <ArrowDown className="w-3.5 h-3.5" /> Move clause down
+              <ArrowDown className="w-4 h-4" />
             </button>
           </Tooltip>
+
+          <span className="mx-1 h-4 w-px bg-slate-200 dark:bg-[#3a3a3a]" />
+
+          {onOpenCommentsTab && (
+            <Tooltip text={canComment ? "Add comment" : "Your role cannot add comments"}>
+              <button
+                type="button"
+                aria-label="Add comment"
+                disabled={!canComment}
+                onClick={onOpenCommentsTab}
+                className={iconBtn(false, !canComment)}
+              >
+                <MessageSquarePlus className="w-4 h-4" />
+              </button>
+            </Tooltip>
+          )}
+          {onOpenAiTab && (
+            <Tooltip text={canEditDoc ? "Rewrite with AI" : editDisabledReason}>
+              <button
+                type="button"
+                aria-label="Rewrite with AI"
+                disabled={!canEditDoc}
+                onClick={onOpenAiTab}
+                className={iconBtn(false, !canEditDoc)}
+              >
+                <Sparkles className="w-4 h-4" />
+              </button>
+            </Tooltip>
+          )}
         </div>
 
-        {editable && !revokedDetail && (
-          <Tooltip text="Autosave keeps your draft safe; saving a version creates a permanent history entry.">
-            <Button
-              type="button"
-              variant="primary"
-              onClick={() => setSaveDialogOpen(true)}
-            >
-              <Save className="w-3.5 h-3.5" />
-              Save version
-            </Button>
-          </Tooltip>
-        )}
+        <Tooltip
+          text={
+            canEditDoc
+              ? "Autosave keeps your draft safe; saving a version creates a permanent history entry (Ctrl+S)"
+              : editDisabledReason
+          }
+        >
+          <Button
+            type="button"
+            variant="primary"
+            disabled={!canEditDoc}
+            onClick={() => setSaveDialogOpen(true)}
+          >
+            <Save className="w-3.5 h-3.5" />
+            Save version
+          </Button>
+        </Tooltip>
       </div>
 
       {/* Offline & Access-Removed Banners */}
       {(isOfflineSimulated || syncStatus === "offline") && !revokedDetail && (
-        <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 flex items-center gap-2 text-xs text-amber-900">
+        <div className="px-4 py-2 bg-amber-50 border-b border-amber-200 flex items-center gap-2 text-xs text-amber-900">
           <WifiOff className="w-4 h-4 shrink-0 text-amber-700" />
           <span>
             You&apos;re offline. Your edits are kept in this tab and will sync when you reconnect.
@@ -407,7 +479,7 @@ export default function TipTapEditor({
       )}
 
       {revokedDetail && (
-        <div className="px-4 py-3 bg-red-50 border-b border-red-200 flex flex-wrap items-center justify-between gap-2 text-xs text-red-800">
+        <div className="px-4 py-2.5 bg-red-50 border-b border-red-200 flex flex-wrap items-center justify-between gap-2 text-xs text-red-800">
           <div className="flex items-center gap-2 font-medium">
             <ShieldAlert className="w-4 h-4 shrink-0 text-red-600" />
             <span>Your unsent edits were NOT saved because your access was removed.</span>
@@ -426,17 +498,46 @@ export default function TipTapEditor({
       )}
 
       {!editable && !revokedDetail && (
-        <div className="px-4 py-2 bg-slate-100 border-b border-slate-200 text-xs text-slate-600">
-          Read-only mode: Your role can review and comment, but cannot edit document text.
+        <div className="px-4 py-1.5 bg-slate-100 border-b border-slate-200 text-xs text-slate-600">
+          Read-only mode: Reviewers can comment, but cannot edit document text.
         </div>
       )}
 
-      {/* Document Body */}
-      <div className="flex-1 overflow-y-auto p-8 bg-white doc-serif">
-        <EditorContent
-          editor={editor}
-          className="min-h-[450px] max-w-3xl mx-auto text-[15px] leading-relaxed text-slate-900 focus:outline-none [&_.ProseMirror]:outline-none [&_.ProseMirror_h1]:text-xl [&_.ProseMirror_h1]:font-bold [&_.ProseMirror_h1]:mb-3 [&_.ProseMirror_h2]:text-lg [&_.ProseMirror_h2]:font-semibold [&_.ProseMirror_h2]:mt-5 [&_.ProseMirror_h2]:mb-2 [&_.ProseMirror_p]:mb-3 [&_.ProseMirror_ul]:list-disc [&_.ProseMirror_ul]:pl-6 [&_.ProseMirror_ol]:list-decimal [&_.ProseMirror_ol]:pl-6"
-        />
+      {/* Document Canvas */}
+      <div className="flex-1 overflow-y-auto bg-slate-100 p-5 sm:p-8">
+        <div className="max-w-[780px] mx-auto bg-white rounded-lg border border-slate-200/90 shadow-xs px-8 sm:px-14 py-9 sm:py-12 doc-serif">
+          <EditorContent
+            editor={editor}
+            className="min-h-[500px] text-[15px] leading-[1.7] text-slate-900 focus:outline-none [&_.ProseMirror]:outline-none [&_.ProseMirror_h1]:text-2xl [&_.ProseMirror_h1]:font-bold [&_.ProseMirror_h1]:mb-3 [&_.ProseMirror_h2]:text-lg [&_.ProseMirror_h2]:font-semibold [&_.ProseMirror_h2]:mt-6 [&_.ProseMirror_h2]:mb-2 [&_.ProseMirror_p]:mb-3.5 [&_.ProseMirror_ul]:list-disc [&_.ProseMirror_ul]:pl-6 [&_.ProseMirror_ol]:list-decimal [&_.ProseMirror_ol]:pl-6"
+          />
+        </div>
+      </div>
+
+      {/* Bottom Status Bar */}
+      <div className="px-4 py-1.5 bg-white border-t border-slate-200 flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+        <span>{wordCount} words</span>
+        <span className="text-slate-300">•</span>
+        <span>Branch: {branchName}</span>
+        <span className="text-slate-300">•</span>
+        <span>Version: v{versionNumber}</span>
+        <span className="text-slate-300">•</span>
+        <span
+          className={
+            syncStatus === "saved"
+              ? "text-emerald-700 font-medium"
+              : syncStatus === "saving"
+              ? "text-amber-700 font-medium"
+              : "text-red-700 font-medium"
+          }
+        >
+          {syncStatus === "saved"
+            ? "All changes saved"
+            : syncStatus === "saving"
+            ? "Saving..."
+            : syncStatus === "revoked"
+            ? "Access removed"
+            : "Offline"}
+        </span>
       </div>
 
       {/* Save Version Dialog */}
@@ -448,7 +549,9 @@ export default function TipTapEditor({
       >
         <form onSubmit={submitSaveVersion} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Change note</label>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Change note
+            </label>
             <Input
               autoFocus
               type="text"
