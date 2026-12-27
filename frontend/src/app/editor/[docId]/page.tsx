@@ -71,6 +71,7 @@ interface EditorState {
     body: string;
     status: "open" | "resolved";
     location_status: "anchored" | "unresolved";
+    author_id: string;
     author_name: string;
     created_at: string;
   }[];
@@ -179,6 +180,8 @@ function DocumentEditorInner() {
   const [selectedParaId, setSelectedParaId] = useState<string | null>(null);
   const [selectedParaText, setSelectedParaText] = useState<string>("");
   const [commentBody, setCommentBody] = useState("");
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
+  const [editingCommentBody, setEditingCommentBody] = useState("");
   const [correctionDrafts, setCorrectionDrafts] = useState<Record<string, string>>({});
 
   // Branches & Merge
@@ -580,6 +583,39 @@ function DocumentEditorInner() {
     await loadAll(token, editorState.active_branch.id);
   }
 
+  async function handleEditComment(commentId: string) {
+    if (!token || !editorState || !editingCommentBody.trim()) return;
+    try {
+      await apiFetch(`/api/comments/${commentId}`, token, {
+        method: "PATCH",
+        body: JSON.stringify({ body: editingCommentBody.trim() }),
+      });
+      setEditingCommentId(null);
+      setEditingCommentBody("");
+      toast.success("Comment updated");
+      await loadAll(token, editorState.active_branch.id);
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : "Failed to update comment");
+    }
+  }
+
+  async function handleDeleteComment(commentId: string) {
+    if (!token || !editorState) return;
+    try {
+      await apiFetch(`/api/comments/${commentId}`, token, {
+        method: "DELETE",
+      });
+      if (editingCommentId === commentId) {
+        setEditingCommentId(null);
+        setEditingCommentBody("");
+      }
+      toast.success("Comment deleted");
+      await loadAll(token, editorState.active_branch.id);
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : "Failed to delete comment");
+    }
+  }
+
   async function handleSaveCorrection(findingId: string) {
     if (!token || !editorState) return;
     const val = correctionDrafts[findingId];
@@ -868,42 +904,94 @@ function DocumentEditorInner() {
                 )}
 
                 <div className="space-y-2.5">
-                  {editorState.comments.map((c) => (
-                    <div
-                      key={c.id}
-                      className={`p-3 rounded-lg border text-xs space-y-2 ${
-                        c.location_status === "unresolved"
-                          ? "bg-amber-50/60 border-amber-200"
-                          : "bg-white border-slate-200"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="font-semibold text-slate-900">{c.author_name}</span>
-                          <StatusPill status={c.status} />
+                  {editorState.comments.map((c) => {
+                    const isAuthor = Boolean(currentUser && c.author_id === currentUser.id);
+                    const isEditing = editingCommentId === c.id;
+                    return (
+                      <div
+                        key={c.id}
+                        className={`p-3 rounded-lg border text-xs space-y-2 ${
+                          c.location_status === "unresolved"
+                            ? "bg-amber-50/60 border-amber-200"
+                            : "bg-white border-slate-200"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-slate-900">{c.author_name}</span>
+                            <StatusPill status={c.status} />
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            {c.location_status === "unresolved" && (
+                              <Badge tone="amber">Location unresolved</Badge>
+                            )}
+                            {isAuthor && canComment && !isEditing && (
+                              <>
+                                <Button
+                                  variant="secondary"
+                                  onClick={() => {
+                                    setEditingCommentId(c.id);
+                                    setEditingCommentBody(c.body);
+                                  }}
+                                >
+                                  Edit
+                                </Button>
+                                <Button
+                                  variant="danger"
+                                  onClick={() => handleDeleteComment(c.id)}
+                                >
+                                  Delete
+                                </Button>
+                              </>
+                            )}
+                            <Button
+                              variant="secondary"
+                              onClick={() =>
+                                handleToggleComment(c.id, c.status === "open" ? "resolved" : "open")
+                              }
+                            >
+                              {c.status === "open" ? "Resolve" : "Reopen"}
+                            </Button>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-1.5">
-                          {c.location_status === "unresolved" && (
-                            <Badge tone="amber">Location unresolved</Badge>
-                          )}
-                          <Button
-                            variant="secondary"
-                            onClick={() =>
-                              handleToggleComment(c.id, c.status === "open" ? "resolved" : "open")
-                            }
-                          >
-                            {c.status === "open" ? "Resolve" : "Reopen"}
-                          </Button>
-                        </div>
+                        {c.quote_text && (
+                          <div className="text-[11px] italic text-slate-500 border-l-2 border-slate-300 pl-2">
+                            “{c.quote_text}”
+                          </div>
+                        )}
+                        {isEditing ? (
+                          <div className="space-y-2">
+                            <textarea
+                              className="w-full rounded-md border border-slate-300 px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-slate-900"
+                              rows={2}
+                              value={editingCommentBody}
+                              onChange={(e) => setEditingCommentBody(e.target.value)}
+                            />
+                            <div className="flex justify-end gap-1.5">
+                              <Button
+                                variant="secondary"
+                                onClick={() => {
+                                  setEditingCommentId(null);
+                                  setEditingCommentBody("");
+                                }}
+                              >
+                                Cancel
+                              </Button>
+                              <Button
+                                variant="primary"
+                                onClick={() => handleEditComment(c.id)}
+                                disabled={!editingCommentBody.trim()}
+                              >
+                                Save
+                              </Button>
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-slate-800">{c.body}</p>
+                        )}
                       </div>
-                      {c.quote_text && (
-                        <div className="text-[11px] italic text-slate-500 border-l-2 border-slate-300 pl-2">
-                          “{c.quote_text}”
-                        </div>
-                      )}
-                      <p className="text-slate-800">{c.body}</p>
-                    </div>
-                  ))}
+                    );
+                  })}
                   {editorState.comments.length === 0 && (
                     <EmptyState
                       title="No comments yet"

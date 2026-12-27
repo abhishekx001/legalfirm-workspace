@@ -42,7 +42,8 @@ class CreateCommentRequest(BaseModel):
 
 
 class UpdateCommentRequest(BaseModel):
-    status: str  # open | resolved
+    status: str | None = None  # open | resolved
+    body: str | None = None
 
 
 class CorrectionRequest(BaseModel):
@@ -398,20 +399,71 @@ def update_comment_status(
     if not comment:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
     verify_case_access(db, user, comment.case_id, "comment")
-    if payload.status not in ("open", "resolved"):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid comment status")
 
-    comment.status = payload.status
+    if payload.status is not None:
+        if payload.status not in ("open", "resolved"):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid comment status")
+        comment.status = payload.status
+        record_audit(
+            db,
+            user_id=user.id,
+            case_id=comment.case_id,
+            action=f"comment.{payload.status}",
+            target_type="comment",
+            target_id=comment.id,
+        )
+
+    if payload.body is not None:
+        if comment.author_id != user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the comment author can edit this comment",
+            )
+        trimmed = payload.body.strip()
+        if not trimmed:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Comment body cannot be empty")
+        comment.body = trimmed
+        record_audit(
+            db,
+            user_id=user.id,
+            case_id=comment.case_id,
+            action="comment.edited",
+            target_type="comment",
+            target_id=comment.id,
+        )
+
+    db.commit()
+    return {"id": comment.id, "status": comment.status, "body": comment.body}
+
+
+@router.delete("/comments/{comment_id}")
+def delete_comment(
+    comment_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    comment = db.get(Comment, comment_id)
+    if not comment:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+    verify_case_access(db, user, comment.case_id, "comment")
+    if comment.author_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only the comment author can delete this comment",
+        )
+
+    case_id = comment.case_id
+    db.delete(comment)
     record_audit(
         db,
         user_id=user.id,
-        case_id=comment.case_id,
-        action=f"comment.{payload.status}",
+        case_id=case_id,
+        action="comment.deleted",
         target_type="comment",
-        target_id=comment.id,
+        target_id=comment_id,
     )
     db.commit()
-    return {"id": comment.id, "status": comment.status}
+    return {"status": "deleted", "id": comment_id}
 
 
 @router.get("/cases/{case_id}/review-table")

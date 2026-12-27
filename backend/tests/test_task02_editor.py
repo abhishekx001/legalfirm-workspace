@@ -155,3 +155,47 @@ def test_bilingual_docx_export_preserves_formatting_and_hindi():
     assert "heading" in block_types
     assert "bulletList" in block_types
     assert "orderedList" in block_types
+
+
+def test_comment_author_can_edit_and_delete_while_others_blocked():
+    arjun = login_as("arjun@mehtarao.example")
+    nisha = login_as("nisha@mehtarao.example")
+
+    ed = client.get("/api/documents/SRC-AGREEMENT-v1/editor", headers=arjun).json()
+    first_para = ed["active_version"]["content_json"]["content"][0]
+
+    created = client.post(
+        "/api/documents/SRC-AGREEMENT-v1/comments",
+        headers=arjun,
+        json={
+            "branch_id": ed["active_branch"]["id"],
+            "version_id": ed["active_version"]["id"],
+            "paragraph_id": first_para["attrs"]["paraId"],
+            "quote_text": "test",
+            "body": "Original comment by Arjun",
+        },
+    )
+    assert created.status_code == 200
+    cid = created.json()["id"]
+
+    # Another user cannot edit or delete Arjun's comment
+    assert (
+        client.patch(f"/api/comments/{cid}", headers=nisha, json={"body": "Hacked"}).status_code
+        == 403
+    )
+    assert client.delete(f"/api/comments/{cid}", headers=nisha).status_code == 403
+
+    # Arjun can edit his own comment
+    edited = client.patch(
+        f"/api/comments/{cid}", headers=arjun, json={"body": "Updated comment by Arjun"}
+    )
+    assert edited.status_code == 200
+    assert edited.json()["body"] == "Updated comment by Arjun"
+
+    # Arjun can delete his own comment
+    deleted = client.delete(f"/api/comments/{cid}", headers=arjun)
+    assert deleted.status_code == 200
+    assert deleted.json()["status"] == "deleted"
+
+    after = client.get("/api/documents/SRC-AGREEMENT-v1/editor", headers=arjun).json()
+    assert all(c["id"] != cid for c in after["comments"])
