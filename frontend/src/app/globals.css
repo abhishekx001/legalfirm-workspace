@@ -16,3 +16,46 @@ body {
 .doc-serif {
   font-family: var(--font-doc);
 }
+
+.doc-paper .ProseMirror {
+  counter-reset: clause-num;
+}
+
+.doc-paper .ProseMirror > p,
+.doc-paper .ProseMirror > h1,
+.doc-paper .ProseMirror > h2 {
+  position: relative;
+  counter-increment: clause-num;
+  border-radius: 4px;
+  transition: background-color 0.2s ease;
+}
+
+.doc-paper .ProseMirror > p:hover::before,
+.doc-paper .ProseMirror > h1:hover::before,
+.doc-paper .ProseMirror > h2:hover::before {
+  content: counter(clause-num);
+  position: absolute;
+  left: -2.25rem;
+  top: 0.2rem;
+  font-family: var(--font-ui);
+  font-size: 10px;
+  font-weight: 600;
+  color: #94a3b8;
+  width: 1.5rem;
+  text-align: right;
+  pointer-events: none;
+  user-select: none;
+}
+
+@keyframes clauseFlash {
+  0% {
+    background-color: rgba(99, 102, 241, 0.16);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.clause-moved-flash {
+  animation: clauseFlash 1.1s ease-out;
+}

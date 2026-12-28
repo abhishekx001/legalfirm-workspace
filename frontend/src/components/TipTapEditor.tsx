@@ -13,13 +13,20 @@ import {
   Bold,
   Copy,
   Italic,
+  Lightbulb,
   List,
   ListOrdered,
   MessageSquarePlus,
+  Minus,
+  Quote,
+  RemoveFormatting,
   Save,
   ShieldAlert,
   Sparkles,
+  Strikethrough,
   WifiOff,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { toast } from "sonner";
 import * as Y from "yjs";
@@ -155,10 +162,14 @@ export default function TipTapEditor({
   onOpenAiTab,
 }: TipTapEditorProps) {
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const paperWrapRef = useRef<HTMLDivElement | null>(null);
   const [saveDialogOpen, setSaveDialogOpen] = useState(false);
   const [changeNote, setChangeNote] = useState("");
   const [savingVersion, setSavingVersion] = useState(false);
   const [wordCount, setWordCount] = useState(0);
+  const [zoom, setZoom] = useState(100);
+  const [editorDark, setEditorDark] = useState(false);
+  const [floatingPos, setFloatingPos] = useState<{ top: number; left: number } | null>(null);
 
   const canEditDoc = editable && !revokedDetail;
   const editDisabledReason = revokedDetail
@@ -166,6 +177,19 @@ export default function TipTapEditor({
     : !editable
     ? "Reviewers can comment but not edit"
     : "";
+
+  useEffect(() => {
+    const saved = window.localStorage.getItem("vaidh_editor_dark");
+    if (saved === "true") setEditorDark(true);
+  }, []);
+
+  function toggleEditorDark() {
+    setEditorDark((prev) => {
+      const next = !prev;
+      window.localStorage.setItem("vaidh_editor_dark", String(next));
+      return next;
+    });
+  }
 
   const editor = useEditor(
     {
@@ -192,7 +216,7 @@ export default function TipTapEditor({
         }, 900);
       },
       onSelectionUpdate: ({ editor: ed }) => {
-        const { $from, from, to } = ed.state.selection;
+        const { $from, from, to, empty } = ed.state.selection;
         onSendAwareness(from, to, false);
         let paraId: string | null = null;
         let text = "";
@@ -205,6 +229,24 @@ export default function TipTapEditor({
           }
         }
         onSelectParagraph(paraId, text);
+
+        if (!empty && paperWrapRef.current) {
+          try {
+            const startCoords = ed.view.coordsAtPos(from);
+            const endCoords = ed.view.coordsAtPos(to);
+            const rect = paperWrapRef.current.getBoundingClientRect();
+            const midX = (startCoords.left + endCoords.right) / 2 - rect.left;
+            const topY = Math.min(startCoords.top, endCoords.top) - rect.top - 42;
+            setFloatingPos({
+              top: Math.max(8, topY),
+              left: Math.max(12, Math.min(midX - 100, rect.width - 230)),
+            });
+          } catch {
+            setFloatingPos(null);
+          }
+        } else {
+          setFloatingPos(null);
+        }
       },
     },
     [ydoc]
@@ -280,6 +322,15 @@ export default function TipTapEditor({
     const tr = state.tr.replaceWith(0, parent.content.size, nodes);
     view.dispatch(tr);
     editor.commands.focus();
+
+    requestAnimationFrame(() => {
+      const targetEl = view.dom.children[targetIndex] as HTMLElement | undefined;
+      if (targetEl) {
+        targetEl.classList.remove("clause-moved-flash");
+        void targetEl.offsetWidth;
+        targetEl.classList.add("clause-moved-flash");
+      }
+    });
   }
 
   async function submitSaveVersion(e: React.FormEvent) {
@@ -314,16 +365,35 @@ export default function TipTapEditor({
   const iconBtn = (active: boolean, disabled = false) =>
     `p-1.5 rounded-md border transition duration-150 focus:outline-none focus:ring-2 focus:ring-slate-400/30 ${
       disabled
-        ? "opacity-40 cursor-not-allowed text-slate-400 border-transparent"
+        ? "opacity-40 cursor-not-allowed border-transparent " +
+          (editorDark ? "text-neutral-500" : "text-slate-400")
         : active
-        ? "bg-[#1c1c1d] text-white border-[#1c1c1d]"
+        ? editorDark
+          ? "bg-[#ececec] text-[#1c1c1d] border-[#ececec]"
+          : "bg-[#1c1c1d] text-white border-[#1c1c1d]"
+        : editorDark
+        ? "bg-transparent text-[#d4d4d4] border-transparent hover:bg-[#333333] hover:text-white"
         : "bg-transparent text-slate-600 border-transparent hover:bg-slate-100 hover:text-slate-900"
     }`;
 
+  const dividerCls = `mx-1 h-4 w-px ${editorDark ? "bg-[#3a3a3a]" : "bg-slate-200"}`;
+
   return (
-    <div className="flex flex-col h-full bg-white rounded-lg border border-slate-200 shadow-xs overflow-hidden">
-      {/* Word-Style Toolbar */}
-      <div className="px-3 py-2 border-b border-slate-200 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2">
+    <div
+      className={`flex flex-col h-full rounded-lg border shadow-xs overflow-hidden transition-colors duration-150 ${
+        editorDark
+          ? "bg-[#2a2a2a] border-[#3a3a3a]"
+          : "bg-white border-slate-200"
+      }`}
+    >
+      {/* Word-Style Interactive Toolbar */}
+      <div
+        className={`px-3 py-2 border-b flex flex-wrap items-center justify-between gap-2 ${
+          editorDark
+            ? "bg-[#262626] border-[#3a3a3a]"
+            : "bg-slate-50/70 border-slate-200"
+        }`}
+      >
         <div className="flex flex-wrap items-center gap-1">
           <Tooltip text={canEditDoc ? "Text style" : editDisabledReason}>
             <select
@@ -336,7 +406,11 @@ export default function TipTapEditor({
                 else if (v === "h2") editor.chain().focus().toggleHeading({ level: 2 }).run();
                 else editor.chain().focus().setParagraph().run();
               }}
-              className="px-2 py-1 text-xs rounded-md border border-slate-200 bg-white text-slate-800 disabled:opacity-45 focus:outline-none focus:ring-2 focus:ring-slate-400/30"
+              className={`px-2 py-1 text-xs rounded-md border disabled:opacity-45 focus:outline-none focus:ring-2 focus:ring-slate-400/30 ${
+                editorDark
+                  ? "border-[#3a3a3a] bg-[#2a2a2a] text-[#ececec]"
+                  : "border-slate-200 bg-white text-slate-800"
+              }`}
             >
               <option value="p">Normal</option>
               <option value="h1">Heading 1</option>
@@ -344,7 +418,7 @@ export default function TipTapEditor({
             </select>
           </Tooltip>
 
-          <span className="mx-1 h-4 w-px bg-slate-200" />
+          <span className={dividerCls} />
 
           <Tooltip text={canEditDoc ? "Bold (Ctrl+B)" : editDisabledReason}>
             <button
@@ -368,8 +442,30 @@ export default function TipTapEditor({
               <Italic className="w-4 h-4" />
             </button>
           </Tooltip>
+          <Tooltip text={canEditDoc ? "Strikethrough" : editDisabledReason}>
+            <button
+              type="button"
+              aria-label="Strikethrough"
+              disabled={!canEditDoc}
+              onClick={() => editor.chain().focus().toggleStrike().run()}
+              className={iconBtn(editor.isActive("strike"), !canEditDoc)}
+            >
+              <Strikethrough className="w-4 h-4" />
+            </button>
+          </Tooltip>
+          <Tooltip text={canEditDoc ? "Clear formatting" : editDisabledReason}>
+            <button
+              type="button"
+              aria-label="Clear formatting"
+              disabled={!canEditDoc}
+              onClick={() => editor.chain().focus().unsetAllMarks().clearNodes().run()}
+              className={iconBtn(false, !canEditDoc)}
+            >
+              <RemoveFormatting className="w-4 h-4" />
+            </button>
+          </Tooltip>
 
-          <span className="mx-1 h-4 w-px bg-slate-200 dark:bg-[#3a3a3a]" />
+          <span className={dividerCls} />
 
           <Tooltip text={canEditDoc ? "Bullet list" : editDisabledReason}>
             <button
@@ -393,8 +489,30 @@ export default function TipTapEditor({
               <ListOrdered className="w-4 h-4" />
             </button>
           </Tooltip>
+          <Tooltip text={canEditDoc ? "Quote / Callout" : editDisabledReason}>
+            <button
+              type="button"
+              aria-label="Quote"
+              disabled={!canEditDoc}
+              onClick={() => editor.chain().focus().toggleBlockquote().run()}
+              className={iconBtn(editor.isActive("blockquote"), !canEditDoc)}
+            >
+              <Quote className="w-4 h-4" />
+            </button>
+          </Tooltip>
+          <Tooltip text={canEditDoc ? "Insert divider line" : editDisabledReason}>
+            <button
+              type="button"
+              aria-label="Insert divider"
+              disabled={!canEditDoc}
+              onClick={() => editor.chain().focus().setHorizontalRule().run()}
+              className={iconBtn(false, !canEditDoc)}
+            >
+              <Minus className="w-4 h-4" />
+            </button>
+          </Tooltip>
 
-          <span className="mx-1 h-4 w-px bg-slate-200 dark:bg-[#3a3a3a]" />
+          <span className={dividerCls} />
 
           <Tooltip text={canEditDoc ? "Move clause up" : editDisabledReason}>
             <button
@@ -419,7 +537,7 @@ export default function TipTapEditor({
             </button>
           </Tooltip>
 
-          <span className="mx-1 h-4 w-px bg-slate-200 dark:bg-[#3a3a3a]" />
+          <span className={dividerCls} />
 
           {onOpenCommentsTab && (
             <Tooltip text={canComment ? "Add comment" : "Your role cannot add comments"}>
@@ -449,23 +567,42 @@ export default function TipTapEditor({
           )}
         </div>
 
-        <Tooltip
-          text={
-            canEditDoc
-              ? "Autosave keeps your draft safe; saving a version creates a permanent history entry (Ctrl+S)"
-              : editDisabledReason
-          }
-        >
-          <Button
-            type="button"
-            variant="primary"
-            disabled={!canEditDoc}
-            onClick={() => setSaveDialogOpen(true)}
+        <div className="flex items-center gap-2">
+          {/* Bulb Dark Mode Toggle (Editor Panel Only) */}
+          <Tooltip text={editorDark ? "Editor light mode" : "Editor dark mode"}>
+            <button
+              type="button"
+              aria-label="Toggle editor dark mode"
+              onClick={toggleEditorDark}
+              className={`p-1.5 rounded-md border transition ${
+                editorDark
+                  ? "border-amber-500/40 bg-amber-950/40 text-amber-300 hover:bg-amber-950/60"
+                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              <Lightbulb className="w-4 h-4" />
+            </button>
+          </Tooltip>
+
+          <Tooltip
+            text={
+              canEditDoc
+                ? "Autosave keeps your draft safe; saving a version creates a permanent history entry (Ctrl+S)"
+                : editDisabledReason
+            }
           >
-            <Save className="w-3.5 h-3.5" />
-            Save version
-          </Button>
-        </Tooltip>
+            <Button
+              type="button"
+              variant="primary"
+              disabled={!canEditDoc}
+              onClick={() => setSaveDialogOpen(true)}
+              className={editorDark ? "!bg-[#ececec] !text-[#1c1c1d] !border-[#ececec] hover:!bg-white" : ""}
+            >
+              <Save className="w-3.5 h-3.5" />
+              Save version
+            </Button>
+          </Tooltip>
+        </div>
       </div>
 
       {/* Offline & Access-Removed Banners */}
@@ -498,46 +635,176 @@ export default function TipTapEditor({
       )}
 
       {!editable && !revokedDetail && (
-        <div className="px-4 py-1.5 bg-slate-100 border-b border-slate-200 text-xs text-slate-600">
+        <div
+          className={`px-4 py-1.5 border-b text-xs ${
+            editorDark
+              ? "bg-[#262626] border-[#3a3a3a] text-[#a3a3a3]"
+              : "bg-slate-100 border-slate-200 text-slate-600"
+          }`}
+        >
           Read-only mode: Reviewers can comment, but cannot edit document text.
         </div>
       )}
 
       {/* Document Canvas */}
-      <div className="flex-1 overflow-y-auto bg-slate-100 p-5 sm:p-8">
-        <div className="max-w-[780px] mx-auto bg-white rounded-lg border border-slate-200/90 shadow-xs px-8 sm:px-14 py-9 sm:py-12 doc-serif">
+      <div
+        className={`flex-1 overflow-y-auto p-5 sm:p-8 transition-colors duration-150 ${
+          editorDark ? "bg-[#212121]" : "bg-slate-100"
+        }`}
+      >
+        <div
+          ref={paperWrapRef}
+          style={{ zoom: `${zoom}%` }}
+          className={`relative doc-paper max-w-[780px] mx-auto rounded-lg border shadow-xs px-8 sm:px-14 py-9 sm:py-12 doc-serif transition-colors duration-150 ${
+            editorDark
+              ? "bg-[#2a2a2a] border-[#3a3a3a]"
+              : "bg-white border-slate-200/90"
+          }`}
+        >
+          {/* Floating Selection Mini-Toolbar */}
+          {floatingPos && (
+            <div
+              style={{ top: floatingPos.top, left: floatingPos.left }}
+              className="absolute z-30 flex items-center gap-0.5 bg-[#1c1c1d] text-white px-1.5 py-1 rounded-lg shadow-lg text-xs"
+            >
+              {canEditDoc && (
+                <>
+                  <button
+                    type="button"
+                    aria-label="Bold selection"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      editor.chain().focus().toggleBold().run();
+                    }}
+                    className={`p-1 rounded hover:bg-white/15 ${
+                      editor.isActive("bold") ? "bg-white/25" : ""
+                    }`}
+                  >
+                    <Bold className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Italic selection"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      editor.chain().focus().toggleItalic().run();
+                    }}
+                    className={`p-1 rounded hover:bg-white/15 ${
+                      editor.isActive("italic") ? "bg-white/25" : ""
+                    }`}
+                  >
+                    <Italic className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Strike selection"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      editor.chain().focus().toggleStrike().run();
+                    }}
+                    className={`p-1 rounded hover:bg-white/15 ${
+                      editor.isActive("strike") ? "bg-white/25" : ""
+                    }`}
+                  >
+                    <Strikethrough className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
+              {canComment && onOpenCommentsTab && (
+                <button
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    onOpenCommentsTab();
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded hover:bg-white/15"
+                >
+                  <MessageSquarePlus className="w-3.5 h-3.5 text-amber-300" /> Comment
+                </button>
+              )}
+              {canEditDoc && onOpenAiTab && (
+                <button
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    onOpenAiTab();
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded hover:bg-white/15"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-blue-300" /> AI
+                </button>
+              )}
+            </div>
+          )}
+
           <EditorContent
             editor={editor}
-            className="min-h-[500px] text-[15px] leading-[1.7] text-slate-900 focus:outline-none [&_.ProseMirror]:outline-none [&_.ProseMirror_h1]:text-2xl [&_.ProseMirror_h1]:font-bold [&_.ProseMirror_h1]:mb-3 [&_.ProseMirror_h2]:text-lg [&_.ProseMirror_h2]:font-semibold [&_.ProseMirror_h2]:mt-6 [&_.ProseMirror_h2]:mb-2 [&_.ProseMirror_p]:mb-3.5 [&_.ProseMirror_ul]:list-disc [&_.ProseMirror_ul]:pl-6 [&_.ProseMirror_ol]:list-decimal [&_.ProseMirror_ol]:pl-6"
+            className={`min-h-[500px] text-[15px] leading-[1.7] focus:outline-none [&_.ProseMirror]:outline-none [&_.ProseMirror_h1]:text-2xl [&_.ProseMirror_h1]:font-bold [&_.ProseMirror_h1]:mb-3 [&_.ProseMirror_h2]:text-lg [&_.ProseMirror_h2]:font-semibold [&_.ProseMirror_h2]:mt-6 [&_.ProseMirror_h2]:mb-2 [&_.ProseMirror_p]:mb-3.5 [&_.ProseMirror_ul]:list-disc [&_.ProseMirror_ul]:pl-6 [&_.ProseMirror_ol]:list-decimal [&_.ProseMirror_ol]:pl-6 [&_.ProseMirror_blockquote]:border-l-2 [&_.ProseMirror_blockquote]:border-slate-400 [&_.ProseMirror_blockquote]:pl-3 [&_.ProseMirror_blockquote]:italic [&_.ProseMirror_hr]:my-5 ${
+              editorDark ? "text-[#ececec]" : "text-slate-900"
+            }`}
           />
         </div>
       </div>
 
       {/* Bottom Status Bar */}
-      <div className="px-4 py-1.5 bg-white border-t border-slate-200 flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
-        <span>{wordCount} words</span>
-        <span className="text-slate-300">•</span>
-        <span>Branch: {branchName}</span>
-        <span className="text-slate-300">•</span>
-        <span>Version: v{versionNumber}</span>
-        <span className="text-slate-300">•</span>
-        <span
-          className={
-            syncStatus === "saved"
-              ? "text-emerald-700 font-medium"
+      <div
+        className={`px-4 py-1.5 border-t flex flex-wrap items-center justify-between gap-2 text-[11px] ${
+          editorDark
+            ? "bg-[#2a2a2a] border-[#3a3a3a] text-[#a3a3a3]"
+            : "bg-white border-slate-200 text-slate-500"
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-3">
+          <span>{wordCount} words</span>
+          <span className={editorDark ? "text-[#3a3a3a]" : "text-slate-300"}>•</span>
+          <span>Branch: {branchName}</span>
+          <span className={editorDark ? "text-[#3a3a3a]" : "text-slate-300"}>•</span>
+          <span>Version: v{versionNumber}</span>
+          <span className={editorDark ? "text-[#3a3a3a]" : "text-slate-300"}>•</span>
+          <span
+            className={
+              syncStatus === "saved"
+                ? editorDark
+                  ? "text-emerald-400 font-medium"
+                  : "text-emerald-700 font-medium"
+                : syncStatus === "saving"
+                ? editorDark
+                  ? "text-amber-400 font-medium"
+                  : "text-amber-700 font-medium"
+                : editorDark
+                ? "text-red-400 font-medium"
+                : "text-red-700 font-medium"
+            }
+          >
+            {syncStatus === "saved"
+              ? "All changes saved"
               : syncStatus === "saving"
-              ? "text-amber-700 font-medium"
-              : "text-red-700 font-medium"
-          }
-        >
-          {syncStatus === "saved"
-            ? "All changes saved"
-            : syncStatus === "saving"
-            ? "Saving..."
-            : syncStatus === "revoked"
-            ? "Access removed"
-            : "Offline"}
-        </span>
+              ? "Saving..."
+              : syncStatus === "revoked"
+              ? "Access removed"
+              : "Offline"}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            aria-label="Zoom out"
+            onClick={() => setZoom((z) => Math.max(80, z - 10))}
+            className={`p-0.5 rounded ${editorDark ? "hover:bg-[#333333]" : "hover:bg-slate-100"}`}
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <span className="font-mono w-9 text-center">{zoom}%</span>
+          <button
+            type="button"
+            aria-label="Zoom in"
+            onClick={() => setZoom((z) => Math.min(130, z + 10))}
+            className={`p-0.5 rounded ${editorDark ? "hover:bg-[#333333]" : "hover:bg-slate-100"}`}
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* Save Version Dialog */}
